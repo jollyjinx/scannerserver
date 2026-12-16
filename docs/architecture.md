@@ -62,6 +62,10 @@ persisted stores, reachability, and physical-button session state.
   preview generation, and coordinates cancellation before removing an output and its preview
   sidecar. Scan and OCR publishers retain their atomic file-publication contracts; newly published
   outputs appear in the next collection snapshot.
+- `POST /files/download-selected` accepts the same repeated `files` form fields as bulk deletion.
+  The collection validates the entire selection before Hummingbird streams a single file or a ZIP.
+  `ScanDocumentArchive` uses ZIPFoundation on a background queue to write a private temporary
+  archive. Allow temporary disk space for the selected files until the download finishes.
 - Hummingbird and SwiftNIO provide the HTTP service.
 - `ScanJobActor` enforces single-flight acquisition, publishes a multipage source PDF or hands a
   captured single-page/PNG document to the background queue, and ends the scanner lifecycle before
@@ -219,7 +223,9 @@ persisted stores, reachability, and physical-button session state.
   preserves an active settings form instead of reloading the page. The Documents page uses the same revision source through
   `/documents/updates`, which renders only the replaceable results region after a change. Its browser
   client applies that fragment in the background and restores checked files, keyboard focus, and
-  scroll position instead of navigating or rebuilding the complete page.
+  scroll position instead of navigating or rebuilding the complete page. An explicit bulk selection
+  includes new matching files until the user changes an individual checkbox. OCR selection uses
+  the server's `ScanFileVariant.ocr` classification.
 - Blocking subprocess pipe reads and `waitpid` calls stay off Swift’s cooperative executor.
 
 ## External Tool Boundary

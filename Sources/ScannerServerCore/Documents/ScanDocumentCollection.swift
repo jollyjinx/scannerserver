@@ -90,6 +90,28 @@ public actor ScanDocumentCollection {
         )
     }
 
+    struct DownloadFile: Sendable {
+        let name: String
+        let url: URL
+        let contentType: String
+    }
+
+    /// Validate the entire selection before starting a download. Archive entries must
+    /// be visible, direct children, including on systems that treat "\" as a separator.
+    func downloadFiles(named names: [String]) throws -> [DownloadFile] {
+        var seen = Set<Data>()
+        return try names.compactMap { name in
+            // Linux can store distinct UTF-8 spellings that compare equal as Swift strings.
+            guard seen.insert(Data(name.utf8)).inserted else { return nil }
+            let file = try pathResolver.resolve(name)
+            guard file.lastPathComponent == name, !name.hasPrefix("."), !name.contains("\\"),
+                  name.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw ScanOutputFileNameError.invalidComponent(name)
+            }
+            return DownloadFile(name: name, url: file, contentType: Self.contentType(for: file))
+        }
+    }
+
     public func preview(named rawName: String) async throws -> Data? {
         guard let sourceURL = try? pathResolver.resolve(rawName),
               ["pdf", "png"].contains(sourceURL.pathExtension.lowercased())

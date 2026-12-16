@@ -70,9 +70,11 @@ scan, processing, OCR, and worker activity without requiring a manual refresh lo
 The web UI separates routine use from administration:
 
 - **Scanner** starts a scan with a saved preset and shows live activity.
-- **Documents** groups output by day, generates previews, opens or downloads files, supports bulk
-  deletion, and accepts existing PDFs by drag and drop for OCR. New and completed files appear in
-  place without clearing checked files or jumping away from the current scroll position.
+- **Documents** groups scans by day, shows previews, and accepts PDFs by drag and drop for OCR.
+  Check individual files, use **Select all**, or choose **Select OCR PDFs only** to pick just the
+  searchable copies. **Download selected** saves one file directly or several together in
+  `scans.zip`. You can also delete the selected files. New results appear in place without
+  clearing the selection or moving the page.
 - **Scan Settings** manages presets and shared blank-page detector thresholds.
 - **Workers** configures or pauses the built-in worker, manages remote OCR workers, and shows
   waiting, running, recent, and throughput information.

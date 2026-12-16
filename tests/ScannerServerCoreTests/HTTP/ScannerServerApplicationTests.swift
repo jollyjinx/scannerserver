@@ -3,6 +3,7 @@ import Hummingbird
 import HummingbirdTesting
 import ScannerServerCore
 import Testing
+import ZIPFoundation
 
 @Suite("Scanner server HTTP application")
 struct ScannerServerApplicationTests {
@@ -45,6 +46,7 @@ struct ScannerServerApplicationTests {
                 #expect(response.status == .ok)
                 #expect(response.headers[.contentType] == "text/html; charset=utf-8")
                 #expect(body.contains("<h1>scannerserver</h1>"))
+                #expect(body.contains(#"<link rel="icon" type="image/svg+xml" href="/favicon.svg">"#))
                 #expect(body.contains(
                     "Version <a href=\"https://github.com/jollyjinx/scannerserver/releases\">2026.08.08.231742</a>"
                 ))
@@ -60,6 +62,11 @@ struct ScannerServerApplicationTests {
                 #expect(body.contains("`/documents/updates?since=${revision}`"))
                 #expect(!body.contains("SCANNER_SERVER_REVISION"))
                 #expect(!body.contains("SCANNER_SERVER_VERSION"))
+            }
+            try await client.execute(uri: "/favicon.svg", method: .get) { response in
+                #expect(response.status == .ok)
+                #expect(response.headers[.contentType] == "image/svg+xml")
+                #expect(String(buffer: response.body).contains("<svg"))
             }
             try await client.execute(uri: "/version", method: .get) { response in
                 #expect(response.status == .ok)
@@ -1054,18 +1061,111 @@ struct ScannerServerApplicationTests {
         #expect(await fixture.ocrWorkerJobs.snapshots().first?.status == .cancelled)
     }
 
+    @Test("Documents and live updates mark only searchable PDFs for OCR selection")
+    func documentSelectionControls() async throws {
+        let fixture = try HTTPFixture(environment: ["SCAN_BACKEND": "sane"])
+        defer { fixture.remove() }
+        for name in ["invoice.pdf", "invoice.ocr.pdf", "other.ocr.pdf", "page.png"] {
+            try Data(name.utf8).write(to: fixture.outputDirectory.appendingPathComponent(name))
+        }
+        let application = try fixture.application()
+        await fixture.scanJobs.webUpdates.notify()
+
+        @Sendable func checkControls(_ html: String) {
+            #expect(html.contains("data-select-ocr> Select OCR PDFs only"))
+            #expect(html.contains(#"value="invoice.ocr.pdf" data-ocr"#))
+            #expect(html.contains(#"value="other.ocr.pdf" data-ocr"#))
+            #expect(!html.contains(#"value="invoice.pdf" data-ocr"#))
+            #expect(!html.contains(#"value="page.png" data-ocr"#))
+            #expect(html.contains(#"action="/files/download-selected""#))
+            #expect(html.contains(">Download selected</button>"))
+            #expect(html.contains(#"formaction="/files/delete-selected" data-confirm="#))
+        }
+        try await application.test(.router) { client in
+            try await client.execute(uri: "/documents", method: .get) { response in
+                checkControls(String(buffer: response.body))
+            }
+            try await client.execute(uri: "/documents/updates?since=0", method: .get) { response in
+                let json = try JSONSerialization.jsonObject(with: Data(buffer: response.body)) as? [String: Any]
+                checkControls(try #require(json?["html"] as? String))
+            }
+        }
+    }
+
+    @Test("Download selected returns one original or a ZIP of just the distinct checked files")
+    func downloadSelected() async throws {
+        let fixture = try HTTPFixture(environment: ["SCAN_BACKEND": "sane"])
+        defer { fixture.remove() }
+        let pdf = "März + April & May.ocr.pdf"
+        let png = "page.png"
+        for name in [pdf, png, "unselected.pdf"] {
+            try Data(name.utf8).write(to: fixture.outputDirectory.appendingPathComponent(name))
+        }
+        let application = try fixture.application()
+        let route = "/files/download-selected"
+        let field = "files=M%C3%A4rz+%2B+April+%26+May.ocr.pdf"
+        try await application.test(.router) { client in
+            try await postForm(client, uri: route, body: field) { response in
+                #expect(response.status == .ok)
+                #expect(response.headers[.contentType] == "application/pdf")
+                #expect(response.headers[.contentDisposition] == "attachment; filename*=UTF-8''M%C3%A4rz%20%2B%20April%20%26%20May.ocr.pdf")
+                #expect(Data(buffer: response.body) == Data(pdf.utf8))
+            }
+            try await postForm(client, uri: route, body: "files=page.png") { response in
+                #expect(response.headers[.contentType] == "image/png")
+                #expect(response.headers[.contentDisposition] == "attachment; filename=page.png")
+                #expect(Data(buffer: response.body) == Data(png.utf8))
+            }
+            try await postForm(client, uri: route, body: "\(field)&files=page.png&\(field)") { response in
+                #expect(response.status == .ok)
+                #expect(response.headers[.contentType] == "application/zip")
+                #expect(response.headers[.contentDisposition] == "attachment; filename=scans.zip")
+                let archive = try Archive(data: Data(buffer: response.body), accessMode: .read)
+                #expect(archive.map(\.path) == [pdf, png])
+                for entry in archive {
+                    var contents = Data()
+                    let checksum = try archive.extract(entry) { contents.append($0) }
+                    #expect(checksum == entry.checksum)
+                    #expect(contents == Data(entry.path.utf8))
+                }
+            }
+        }
+    }
+
+    @Test("Empty or unavailable selections never download a partial archive")
+    func invalidDownloadSelection() async throws {
+        let fixture = try HTTPFixture(environment: ["SCAN_BACKEND": "sane"])
+        defer { fixture.remove() }
+        for name in ["ok.pdf", ".hidden.pdf", "..\\outside.pdf"] {
+            try Data(name.utf8).write(to: fixture.outputDirectory.appendingPathComponent(name))
+        }
+        try Data().write(to: fixture.root.appendingPathComponent("outside.pdf"))
+        let application = try fixture.application()
+        try await application.test(.router) { client in
+            try await postForm(client, uri: "/files/download-selected", body: "") { response in
+                #expect(response.status == .badRequest)
+            }
+            for name in ["missing.pdf", ".hidden.pdf", "..%2Foutside.pdf", "..%5Coutside.pdf"] {
+                try await postForm(client, uri: "/files/download-selected", body: "files=ok.pdf&files=\(name)") { response in
+                    #expect(response.status == .notFound)
+                    #expect(response.headers[.contentDisposition] == nil)
+                }
+            }
+        }
+    }
+
     @Test("Bulk delete accepts repeated browser form fields")
     func bulkDelete() async throws {
         let fixture = try HTTPFixture(environment: ["SCAN_BACKEND": "sane"])
         defer { fixture.remove() }
-        let names = ["2026-07-10.120000.pdf", "2026-07-10.120100.png"]
+        let names = ["2026-07-10.120000.pdf", "page + 1.png"]
         for name in names {
             try Data(name.utf8).write(to: fixture.outputDirectory.appendingPathComponent(name))
         }
         let application = try fixture.application()
 
         try await application.test(.router) { client in
-            let body = names.map { "files=\($0)" }.joined(separator: "&")
+            let body = "files=2026-07-10.120000.pdf&files=page+%2B+1.png"
             try await postForm(client, uri: "/files/delete-selected", body: body) { response in
                 expectRedirect(response, to: "/documents")
             }

@@ -464,6 +464,13 @@ public enum ScannerServerApplication {
 
         registerOCRAPIRoutes(router, dependencies: dependencies)
 
+        guard let iconURL = Bundle.module.url(forResource: "favicon", withExtension: "svg") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let icon = try Data(contentsOf: iconURL)
+        router.get("/favicon.svg") { _, _ in
+            dataResponse(icon, contentType: "image/svg+xml")
+        }
         router.get("/") { request, _ in
             await webPageResponse(
                 request: request,
@@ -1016,6 +1023,16 @@ public enum ScannerServerApplication {
                 disposition: "inline"
             )
         }
+        router.post("/files/download-selected") { request, context -> Response in
+            let names = try await decodeRepeatedFormValue(named: "files", request: request, context: context)
+            guard !names.isEmpty else {
+                return textResponse("Select at least one file.\n", status: .badRequest)
+            }
+            guard let files = try? await dependencies.documentCollection.downloadFiles(named: names) else {
+                return textResponse("A selected file is unavailable.\n", status: .notFound)
+            }
+            return try await downloadResponse(files: files, context: context)
+        }
         router.post("/files/delete-selected") { request, context -> Response in
             let names = try await decodeRepeatedFormValue(
                 named: "files",
@@ -1213,9 +1230,14 @@ private func decodeRepeatedFormValue(
     context: some RequestContext
 ) async throws -> [String] {
     let buffer = try await request.body.collect(upTo: context.maxUploadSize)
-    var components = URLComponents()
-    components.query = String(buffer: buffer)
-    return components.queryItems?.filter { $0.name == name }.compactMap(\.value) ?? []
+    return try String(buffer: buffer).split(separator: "&").compactMap { field in
+        let parts = field.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0] == name else { return nil }
+        guard let value = parts[1].replacingOccurrences(of: "+", with: " ").removingPercentEncoding else {
+            throw HTTPError(.badRequest)
+        }
+        return value
+    }
 }
 
 private func redirect(setup outcome: ScannerSetupOutcome, to path: String = "/") -> Response {
@@ -1258,6 +1280,35 @@ private func fileResponse(
         additionalHeaders: [
             .contentDisposition: "\(disposition); filename=\(resource.fileName.rawValue)"
         ]
+    )
+}
+
+private func downloadResponse(
+    files: [ScanDocumentCollection.DownloadFile],
+    context: some RequestContext
+) async throws -> Response {
+    if files.count == 1, let file = files.first {
+        let encoded = urlPathComponent(file.name)
+        let filename = encoded == file.name ? "filename=\(file.name)" : "filename*=UTF-8''\(encoded)"
+        return Response(
+            status: .ok,
+            headers: [
+                .contentType: file.contentType,
+                .contentDisposition: "attachment; \(filename)",
+            ],
+            body: try await FileIO().loadFile(path: file.url.path, context: context)
+        )
+    }
+
+    let archive = try await ScanDocumentArchive.create(from: files)
+    let body = try await FileIO().loadFile(path: archive.url.path, context: context)
+    return Response(
+        status: .ok,
+        headers: [.contentType: "application/zip", .contentDisposition: "attachment; filename=scans.zip"],
+        body: ResponseBody(contentLength: body.contentLength) { writer in
+            defer { withExtendedLifetime(archive) {} }
+            try await body.write(writer)
+        }
     )
 }
 
@@ -2251,7 +2302,7 @@ private func renderStatus(
 private func renderFiles(_ groups: [ScanDayGroup], settings: ScanSettings) -> String {
     var html = "<section class=\"documents-panel\"><div class=\"section-heading\"><div>"
     html += "<p class=\"eyebrow\">Scan results</p><h2>Documents</h2>"
-    html += "<p class=\"muted\">Open completed scans, download source files, or remove documents.</p></div></div>"
+    html += "<p class=\"muted\">Open a scan, download one file or several as a ZIP, or remove documents.</p></div></div>"
     html += "<div class=\"pdf-drop-zone\" data-pdf-drop-zone tabindex=\"0\" role=\"button\" aria-label=\"Import PDFs for OCR\">"
     html += "<input type=\"file\" accept=\"application/pdf,.pdf\" multiple hidden data-pdf-file-input>"
     html += "<div><h3>Drop PDFs here for OCR</h3><p class=\"muted\">The original PDF is kept and an OCR PDF appears beside it. Pages are distributed across available workers using the selected preset's OCR, blank-page, and crop settings.</p></div>"
@@ -2270,9 +2321,11 @@ private func renderDocumentResults(_ groups: [ScanDayGroup]) -> String {
     guard !groups.isEmpty else {
         return html + "<div class=\"empty-state compact\"><h3>No scans yet</h3><p class=\"muted\">Completed scans will appear here.</p><a class=\"button-link\" href=\"/\">Start a scan</a></div></div>"
     }
-    html += "<form class=\"documents-form\" method=\"post\" action=\"/files/delete-selected\"><div class=\"document-actions\">"
+    html += "<form class=\"documents-form\" method=\"post\" action=\"/files/download-selected\"><div class=\"document-actions\"><div class=\"button-row\">"
     html += "<label class=\"select-all\"><input type=\"checkbox\" data-select-all> Select all</label>"
-    html += "<button class=\"danger-button compact-button\" data-confirm=\"Delete the selected files?\">Delete selected</button></div><div class=\"file-groups\">"
+    html += "<label class=\"select-all\"><input type=\"checkbox\" data-select-ocr> Select OCR PDFs only</label></div>"
+    html += "<div class=\"button-row\"><button class=\"compact-button\">Download selected</button>"
+    html += "<button class=\"danger-button compact-button\" formaction=\"/files/delete-selected\" data-confirm=\"Delete the selected files?\">Delete selected</button></div></div><div class=\"file-groups\">"
     for group in groups {
         html += "<div><h3>\(htmlEscape(group.day))</h3><ul class=\"file-list\">"
         for document in group.files {
@@ -2282,7 +2335,8 @@ private func renderDocumentResults(_ groups: [ScanDayGroup]) -> String {
             html += "<a class=\"document-title\" href=\"/view/\(viewPath)\" target=\"_blank\">\(htmlEscape(document.title))</a>"
             for file in document.files {
                 let path = urlPathComponent(file.name)
-                html += "<div class=\"file-variant\"><input type=\"checkbox\" name=\"files\" value=\"\(htmlEscape(file.name))\">"
+                let ocrMarker = file.variant == .ocr ? " data-ocr" : ""
+                html += "<div class=\"file-variant\"><input type=\"checkbox\" name=\"files\" value=\"\(htmlEscape(file.name))\"\(ocrMarker) aria-label=\"Select \(htmlEscape(file.name))\">"
                 html += "<a href=\"/files/\(path)\">\(htmlEscape(file.kind.label))</a> <span class=\"file-name\">\(htmlEscape(file.name))</span>"
                 html += "<button class=\"danger-button compact-button\" formaction=\"/files/\(path)/delete\" data-confirm=\"Delete this file?\">Delete</button></div>"
             }

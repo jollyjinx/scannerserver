@@ -21,6 +21,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.7.0"),
         .package(url: "https://github.com/hummingbird-project/hummingbird.git", from: "2.0.0"),
         .package(url: "https://github.com/jollyjinx/JLog.git", from: "0.0.9"),
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.21"),
     ],
     targets: [
         .executableTarget(
@@ -46,6 +47,7 @@ let package = Package(
             dependencies: [
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "JLog", package: "JLog"),
+                .product(name: "ZIPFoundation", package: "ZIPFoundation"),
             ],
             resources: [
                 .process("Resources"),
@@ -57,6 +59,7 @@ let package = Package(
             dependencies: [
                 "ScannerServerCore",
                 .product(name: "HummingbirdTesting", package: "hummingbird"),
+                .product(name: "ZIPFoundation", package: "ZIPFoundation"),
             ],
             path: "tests/ScannerServerCoreTests",
             swiftSettings: swiftSettings
