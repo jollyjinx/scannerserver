@@ -46,7 +46,7 @@ struct ScannerServerApplicationTests {
                 #expect(response.status == .ok)
                 #expect(response.headers[.contentType] == "text/html; charset=utf-8")
                 #expect(body.contains("<h1>scannerserver</h1>"))
-                #expect(body.contains(#"<link rel="icon" type="image/svg+xml" href="/favicon.svg">"#))
+                #expect(body.contains(#"<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=ix500">"#))
                 #expect(body.contains(
                     "Version <a href=\"https://github.com/jollyjinx/scannerserver/releases\">2026.08.08.231742</a>"
                 ))
@@ -63,10 +63,10 @@ struct ScannerServerApplicationTests {
                 #expect(!body.contains("SCANNER_SERVER_REVISION"))
                 #expect(!body.contains("SCANNER_SERVER_VERSION"))
             }
-            try await client.execute(uri: "/favicon.svg", method: .get) { response in
+            try await client.execute(uri: "/favicon.svg?v=ix500", method: .get) { response in
                 #expect(response.status == .ok)
                 #expect(response.headers[.contentType] == "image/svg+xml")
-                #expect(String(buffer: response.body).contains("<svg"))
+                #expect(String(buffer: response.body).contains("<title>ScanSnap iX500</title>"))
             }
             try await client.execute(uri: "/version", method: .get) { response in
                 #expect(response.status == .ok)
