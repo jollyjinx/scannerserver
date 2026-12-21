@@ -24,6 +24,30 @@ func buttonNoticeFiltering() async {
     #expect(await dispatcher.startedModes.isEmpty)
 }
 
+@Test("Only event type 1 (scan button) starts a scan; feed-guide close and startup notices are ignored")
+func buttonNoticeEventTypeFiltering() async {
+    // 48-byte notices captured from an iX500 over Wi-Fi: length, "VENS", event type, 0, data byte.
+    func capturedNotice(type: UInt8, data: UInt8) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: 48)
+        bytes[3] = 0x30
+        bytes.replaceSubrange(4..<8, with: Array("VENS".utf8))
+        bytes[11] = type
+        bytes[16] = data
+        return bytes
+    }
+    #expect(ScanSnapButtonLifecycleActor.isButtonNotice(capturedNotice(type: 0x01, data: 0x02)))
+    #expect(!ScanSnapButtonLifecycleActor.isButtonNotice(capturedNotice(type: 0x10, data: 0x03)))
+    #expect(!ScanSnapButtonLifecycleActor.isButtonNotice(capturedNotice(type: 0x21, data: 0x01)))
+
+    let dispatcher = ButtonFakeScanDispatcher()
+    let lifecycle = makeLifecycle(dispatcher: dispatcher)
+    #expect(await lifecycle.processNotice(
+        buttonNotice(bytes: capturedNotice(type: 0x10, data: 0x03)),
+        atMilliseconds: 10_000
+    ) == .ignored(.invalidNotice))
+    #expect(await dispatcher.startedModes.isEmpty)
+}
+
 @Test("Accepted notice dispatches default mode and enforces debounce and cooldown")
 func acceptedButtonScanDebounceAndCooldown() async {
     let mode = buttonMode(id: "receipts")

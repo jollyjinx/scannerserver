@@ -512,8 +512,13 @@ public actor ScanSnapButtonLifecycleActor {
         )
     }
 
+    /// A ScanSnap event notice carries its event type as a big-endian UInt32 after the
+    /// "VENS" marker. Only type 1 is the scan button; the iX500 also sends type 0x10 when
+    /// the feed guide is closed (power off), which must not start a scan.
     public static func isButtonNotice(_ bytes: [UInt8]) -> Bool {
-        bytes.count >= 12 && Array(bytes[4..<8]) == Array("VENS".utf8)
+        bytes.count >= 12
+            && Array(bytes[4..<8]) == Array("VENS".utf8)
+            && Array(bytes[8..<12]) == [0x00, 0x00, 0x00, 0x01]
     }
 
     private func superviseListener(
