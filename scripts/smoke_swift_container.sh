@@ -171,6 +171,10 @@ fi
   --tmpfs /scans:rw,mode=1777 \
   --entrypoint scansnap-entrypoint \
   "${image}" \
-  sh -c 'test "$SANE_CONFIG_DIR" = /tmp/scannerserver-sane.d && test -s "$SANE_CONFIG_DIR/airscan.conf"'
+  sh -ec '
+    test "$SANE_CONFIG_DIR" = /tmp/scannerserver-sane.d
+    test -s "$SANE_CONFIG_DIR/airscan.conf"
+    test -x "$HOME/.config/scannerserver-worker"
+  '
 
 "${runtime}" exec "${container_name}" grep -E '^(Name|VmRSS|VmHWM|Threads):' /proc/1/status

@@ -101,9 +101,12 @@ RUN --mount=type=bind,source=deploy/ocr,target=/tmp/ocr-plugin,rw \
 
 WORKDIR /app
 
+# OCRmyPDF's build-time cache can create HOME with mode 0700. Workers running
+# under a host UID need to traverse it to reach their mounted identity directory.
 RUN mkdir -p /app/sane.d /opt/scannerserver /scans \
         /home/scansnap/.config/scannerserver-worker \
         /home/scansnap/.cache/scannerserver-worker/jobs \
+    && chmod 0711 /home/scansnap \
     && cp -a /etc/sane.d/. /app/sane.d/ \
     && chown -R "${APP_UID}:${APP_GID}" /app /scans /home/scansnap
 
