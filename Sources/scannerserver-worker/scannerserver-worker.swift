@@ -218,6 +218,9 @@ private struct ProcessWorkerJobCommand: AsyncParsableCommand {
     @Option(name: .customLong("blank-mean-threshold"))
     var blankMeanThreshold: Double = 248.0
 
+    @Flag(name: .customLong("blank-duplex-back"))
+    var blankDuplexBack = false
+
     @Flag(name: .customLong("blank-debug"))
     var blankDebug = false
 
@@ -265,6 +268,7 @@ private struct ProcessWorkerJobCommand: AsyncParsableCommand {
                     whiteThreshold: blankWhiteThreshold,
                     contentRatioThreshold: blankContentRatioThreshold,
                     meanThreshold: blankMeanThreshold,
+                    duplexBack: blankDuplexBack,
                     debug: blankDebug
                 )
                 : nil

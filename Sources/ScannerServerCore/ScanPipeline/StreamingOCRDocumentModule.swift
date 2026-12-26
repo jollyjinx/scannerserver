@@ -58,6 +58,7 @@ package struct StreamingOCRPageWork: Sendable {
     package let removeBlankPages: Bool
     package let cropPages: Bool
     package let replaceExistingText: Bool
+    package let isDuplexBack: Bool
     package let metadata: OCRWorkerJobMetadata
 }
 
@@ -229,7 +230,7 @@ package actor StreamingOCRDocumentModule {
             throw StreamingScanError.unknownBatch
         }
         await webUpdates.notify()
-        return work(for: reservation)
+        return work(for: reservation, isDuplexBack: page.isDuplexBack)
     }
 
     package func reservePreparedPDFPage(
@@ -479,7 +480,9 @@ package actor StreamingOCRDocumentModule {
         return reservation
     }
 
-    private func work(for reservation: StreamingOCRPageReservation) -> StreamingOCRPageWork {
+    private func work(
+        for reservation: StreamingOCRPageReservation, isDuplexBack: Bool = false
+    ) -> StreamingOCRPageWork {
         let request = documents[reservation.documentID]!.request
         var operations: [String] = []
         if request.removeBlankPages { operations.append("remove blank pages") }
@@ -492,6 +495,7 @@ package actor StreamingOCRDocumentModule {
             removeBlankPages: request.removeBlankPages,
             cropPages: request.cropPages,
             replaceExistingText: request.replaceExistingText,
+            isDuplexBack: isDuplexBack,
             metadata: OCRWorkerJobMetadata(
                 documentName: request.documentName,
                 batchID: reservation.documentID.rawValue.uuidString.lowercased(),

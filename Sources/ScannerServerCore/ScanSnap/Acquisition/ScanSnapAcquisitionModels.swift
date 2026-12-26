@@ -58,9 +58,12 @@ public struct ScanSnapWiFiAcquisitionResult: Sendable, Hashable {
 public struct ScanSnapAcquiredPage: Sendable, Hashable {
     public let pageNumber: Int
     public let jpegData: Data
+    /// The physical side is known before simplex filtering and batch renumbering.
+    public let isDuplexBack: Bool
 
-    public init(pageNumber: Int, jpegData: Data) {
+    public init(pageNumber: Int, jpegData: Data, isDuplexBack: Bool = false) {
         self.pageNumber = pageNumber
+        self.isDuplexBack = isDuplexBack
         self.jpegData = jpegData
     }
 }

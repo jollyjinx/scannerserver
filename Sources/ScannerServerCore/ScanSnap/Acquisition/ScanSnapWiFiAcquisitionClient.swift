@@ -209,7 +209,8 @@ public struct ScanSnapWiFiAcquisitionClient: ScanSnapWiFiAcquiring {
                 if let pageHandler {
                     try await pageHandler(ScanSnapAcquiredPage(
                         pageNumber: pageBase + pages.count,
-                        jpegData: jpeg
+                        jpegData: jpeg,
+                        isDuplexBack: !rawSideIndex.isMultiple(of: 2)
                     ))
                 }
             }

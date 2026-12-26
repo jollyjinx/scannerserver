@@ -4,6 +4,21 @@ import Testing
 
 @Suite("Streaming OCR document module")
 struct StreamingOCRDocumentModuleTests {
+    @Test("The scanner, never PDF page parity, identifies duplex backs", arguments: [true, false])
+    func duplexBackProvenance(back: Bool) async throws {
+        let fixture = try StreamingDocumentFixture(name: "side")
+        defer { fixture.remove() }
+        let module = StreamingOCRDocumentModule(documentExecutor: FakeProcessExecutor(stubs: []))
+        let id = await module.begin(fixture.request(removeBlankPages: true))
+        let page = try await module.reserveJPEGPage(
+            documentID: id,
+            page: ScanSnapAcquiredPage(pageNumber: 2, jpegData: Data([0xff, 0xd8]), isDuplexBack: back)
+        )
+        #expect(page.isDuplexBack == back)
+        let imported = try await fixture.reservePage(4, in: module, documentID: id)
+        #expect(!imported.isDuplexBack)
+    }
+
     @Test("Out-of-order page completion assembles in source order")
     func outOfOrderCompletion() async throws {
         let fixture = try StreamingDocumentFixture(name: "out-of-order")

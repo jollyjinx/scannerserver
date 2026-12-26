@@ -114,7 +114,10 @@ See [OCR and page orientation](configuration.md#ocr-and-page-orientation) for mo
 Upgrade the worker binary and its processing image together. The server requires
 `remove-blank-pdf-pages-v2` for jobs with blank removal. Older workers can still handle
 jobs without that step. New workers also advertise v1 so they can be upgraded before the
-server. This preserves the existing worker protocol and saved approvals.
+server. This preserves the existing worker protocol and saved approvals. For consistent
+[duplex back filtering](configuration.md#blank-page-removal), update both the server and
+workers. Earlier v2 workers ignore the optional `duplexBack` field and can retain extra backs.
+Jobs without the field always use the general blank-page check.
 
 ## Run A Worker Container
 
