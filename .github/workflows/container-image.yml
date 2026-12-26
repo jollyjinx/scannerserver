@@ -124,6 +124,9 @@ jobs:
           SCANNERSERVER_EXPECTED_VERSION: ${{ steps.version.outputs.value }}
         run: ./scripts/smoke_swift_container.sh scannerserver:ci
 
+      - name: Check offline recognition and sparse-page protection
+        run: ./scripts/smoke_recognition.sh scannerserver:ci
+
       - name: Publish Gitmaster branch image
         if: ${{ github.server_url == 'https://gitmaster.jinx.eu' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') }}
         env:

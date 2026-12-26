@@ -75,7 +75,7 @@ private enum NativeDocumentToolIntegrationEnvironment {
         "SCANNERSERVER_REQUIRE_NATIVE_TOOL_TESTS"
     ] == "1"
 
-    static let tools = ["qpdf", "pdfimages", "pdfinfo", "vips"]
+    static let tools = ["qpdf", "pdfimages", "pdfinfo", "pdftotext", "vips"]
     static let shouldRun = required || tools.allSatisfy(isAvailable)
 
     static let fixtureURL: URL = {

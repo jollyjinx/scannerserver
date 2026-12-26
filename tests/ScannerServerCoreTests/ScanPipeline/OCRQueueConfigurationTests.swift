@@ -4,6 +4,20 @@ import Testing
 
 @Suite("OCR queue configuration")
 struct OCRQueueConfigurationTests {
+    @Test("RapidOCR caps the CPU allowance using memory and honors lower configured limits")
+    func modelMemory() {
+        let memory: UInt64 = 8 << 30
+        let config = OCRQueueConfiguration(
+            environment: ["SCAN_OCR_ENGINE": "rapidocr"], detectedProcessorCount: 12, memoryBytes: memory
+        )
+        #expect(config.cpuLimit == 3)
+        #expect(OCRRecognitionEngine.tesseract.pageLimit(cpuLimit: 11, memoryBytes: memory) == 11)
+        #expect(OCRRecognitionEngine.rapidocr.pageLimit(cpuLimit: 2, memoryBytes: memory) == 2)
+        #expect(OCRRecognitionEngine.rapidocr.pageLimit(cpuLimit: 8, memoryBytes: 512 << 20) == 1)
+        #expect(OCRWorkerCapacity(cpuCount: 8, maximumConcurrentJobs: 1, engine: .rapidocr)
+            .maximumConcurrentJobs == 1)
+    }
+
     @Test("CPU limit reserves one detected processor for acquisition and HTTP")
     func automaticCPUCount() {
         let configuration = OCRQueueConfiguration(

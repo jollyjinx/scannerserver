@@ -4,6 +4,17 @@ import Testing
 
 @Suite("Typed OCR execution module")
 struct OCRExecutionModuleTests {
+    @Test("Only local OCR receives the server's RapidOCR option")
+    func localEngine() {
+        let request = ocrTestRequest(
+            inputPath: "/work/source.pdf", outputPath: "/work/result.pdf",
+            environment: ["SCAN_OCR_ENGINE": "RapidOCR"]
+        )
+        let local = LocalOCRProcessAdapter(processExecutor: FoundationProcessExecutor())
+        let process = local.processRequest(for: request)
+        #expect(process.arguments.prefix(2) == ["--ocr-engine", "rapidocr"])
+    }
+
     @Test("Typed requests preserve protocol-v1 OCRmyPDF manifest arguments and metadata")
     func remoteExecution() async throws {
         let root = FileManager.default.temporaryDirectory
@@ -32,7 +43,7 @@ struct OCRExecutionModuleTests {
         let request = ocrTestRequest(
             inputPath: inputURL.path,
             outputPath: outputURL.path,
-            environment: ["SCAN_LANGUAGE": "deu+eng"],
+            environment: ["SCAN_LANGUAGE": "deu+eng", "SCAN_OCR_ENGINE": "rapidocr"],
             jobs: 8,
             forceOCR: true,
             metadata: OCRWorkerJobMetadata(

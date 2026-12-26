@@ -21,17 +21,21 @@ public struct OCRQueueConfiguration: Equatable, Sendable {
         OCRSystemProcessorCount.detect()
     }
 
-    init(environment: [String: String], detectedProcessorCount: Int) {
+    init(environment: [String: String], detectedProcessorCount: Int, memoryBytes: UInt64? = nil) {
         let detectedProcessorCount = max(1, detectedProcessorCount)
         let backgroundProcessorCount = max(1, detectedProcessorCount - 1)
+        let requestedLimit: Int
         if let text = Self.nonEmpty(environment["SCAN_OCR_CPU_LIMIT"]),
            let configuredLimit = Int(text),
            configuredLimit > 0
         {
-            cpuLimit = min(configuredLimit, backgroundProcessorCount)
+            requestedLimit = min(configuredLimit, backgroundProcessorCount)
         } else {
-            cpuLimit = backgroundProcessorCount
+            requestedLimit = backgroundProcessorCount
         }
+        cpuLimit = OCRRecognitionEngine(environment: environment).pageLimit(
+            cpuLimit: requestedLimit, memoryBytes: memoryBytes
+        )
 
         let niceEnabled = environment["SCAN_OCR_NICE"].map(Self.isTruthy) ?? false
         if niceEnabled {

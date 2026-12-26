@@ -36,7 +36,7 @@ ARG APP_UID=1000
 ARG APP_GID=1000
 ARG VCS_REF=unknown
 ARG SCANNERSERVER_VERSION=development
-ARG OCRMYPDF_VERSION=17.8.1
+ARG OCRMYPDF_VERSION=17.16.0
 
 LABEL org.opencontainers.image.title="scannerserver" \
     org.opencontainers.image.version="${SCANNERSERVER_VERSION}" \
@@ -79,15 +79,25 @@ RUN sed -i \
         tzdata \
     && rm -rf /var/lib/apt/lists/*
 
+ENV OCRMYPDF_RAPIDOCR_MODEL_DIR=/opt/ocrmypdf/models
+
 RUN python3 -m venv /opt/ocrmypdf \
     && /opt/ocrmypdf/bin/python -m pip install \
         --disable-pip-version-check \
         --no-cache-dir \
         --retries 5 \
-        "ocrmypdf==${OCRMYPDF_VERSION}" \
+        "ocrmypdf[rapidocr]==${OCRMYPDF_VERSION}" "rapidocr==3.10.1" "onnxruntime==1.32.0" \
     && test "$(/opt/ocrmypdf/bin/ocrmypdf --version 2>&1)" = "${OCRMYPDF_VERSION}" \
+    && /opt/ocrmypdf/bin/python -m ocrmypdf.builtin_plugins.rapidocr_ocr download \
+        --model-dir "$OCRMYPDF_RAPIDOCR_MODEL_DIR" deu eng \
+    && chmod -R a+rX "$OCRMYPDF_RAPIDOCR_MODEL_DIR" \
+    && /opt/ocrmypdf/bin/python -m ocrmypdf.quality build deu eng \
     && install -d /usr/local/bin \
     && ln -sf /opt/ocrmypdf/bin/ocrmypdf /usr/local/bin/ocrmypdf
+
+# Register the orientation hook only inside the isolated OCRmyPDF installation.
+RUN --mount=type=bind,source=deploy/ocr,target=/tmp/ocr-plugin,rw \
+    /opt/ocrmypdf/bin/python -m pip install --no-cache-dir --no-deps /tmp/ocr-plugin
 
 WORKDIR /app
 

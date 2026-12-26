@@ -162,6 +162,7 @@ struct NativeBlankPageDecision: Equatable, Sendable {
 
 struct NativeBlankPixelAnalysis: Equatable, Sendable {
     let nonwhiteRatio: Double
+    let darkRatio: Double
     let mean: Double
 }
 

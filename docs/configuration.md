@@ -124,7 +124,10 @@ execution failure retains local fallback; task cancellation does not fall back.
 | `SCAN_SETTINGS_PATH` | `/scans/.scanner-settings.json` | Saved scan modes, button-default mode, and shared blank-page thresholds |
 | `SCANNER_CONFIG_PATH` | `/scans/.scannerserver-scanner.json` | Saved Wi-Fi scanner IP and derived pairing identity |
 | `SCAN_BACKEND` | `wifi` | `wifi` for iX500 Wi-Fi protocol, `sane` for SANE fallback |
-| `SCAN_LANGUAGE` | `deu+eng` | OCR languages passed to OCRmyPDF/Tesseract |
+| `SCAN_LANGUAGE` | `deu+eng` | OCR languages passed to OCRmyPDF |
+| `SCAN_OCR_ENGINE` | `tesseract` | OCR engine for this machine. Set `rapidocr` to opt in on a worker with enough memory |
+| `SCAN_OCR_ORIENTATION` | `hybrid` | Use Tesseract first and consult PP-LCNet on sparse previews. Set `builtin` for the chosen engine's own orientation method |
+| `SCAN_OCR_ROTATE_PAGES_THRESHOLD` | `2.0` | Minimum orientation confidence passed to OCRmyPDF |
 | `SCAN_FORMAT` | `pdf` | `pdf` or `png` |
 | `SCAN_PAGE_MODE` | `multi` | `multi` for one multipage PDF, `single` for one PDF per page |
 | `SCAN_OCR_ENABLED` | `true` | Queue OCR for PDF output after scanning |
@@ -149,8 +152,8 @@ execution failure retains local fallback; task cancellation does not fall back.
 | `SCAN_CROP_MARGIN_POINTS` | `1` | Extra margin around content-classified autocrops, in PDF points (1 point = 1/72 inch) |
 | `SCAN_REMOVE_BLANK_PAGES` | `true` | Per-preset switch for discarding pages detected as blank |
 | `SCAN_BLANK_WHITE_THRESHOLD` | `230` | Initial shared grayscale value at or above which a pixel counts as white (0–255) |
-| `SCAN_BLANK_CONTENT_RATIO_THRESHOLD` | `0.003` | Initial shared maximum fraction of non-white pixels allowed on a blank page (0–1) |
-| `SCAN_BLANK_MEAN_THRESHOLD` | `248` | Initial shared minimum average grayscale brightness for a blank page (0–255) |
+| `SCAN_BLANK_CONTENT_RATIO_THRESHOLD` | `0.003` | Initial upper bound on the non-white fraction in the sample check (0–1) |
+| `SCAN_BLANK_MEAN_THRESHOLD` | `248` | Initial minimum mean brightness in the sample check (0–255) |
 | `SCANNER_IP` | empty | Optional scanner IP override; web setup can persist this instead |
 | `SCANSNAP_PAIRING_KEY` | empty | Optional pairing identity override; web setup can derive and persist this instead |
 | `SCANSNAP_CLIENT_IP` | empty | Optional client IP override for macvlan/static-IP deployments |
@@ -250,10 +253,39 @@ bind mount, directory path, or host UID/GID permissions and refresh the page; re
 service is not required. Physical-button handling keeps retrying its configuration independently,
 and `/health` remains available while the scan directory is inaccessible.
 
+## OCR and page orientation
+
+The bundled image runs Tesseract by default. To try RapidOCR for tables, set
+`SCAN_OCR_ENGINE=rapidocr` on the machine that runs OCR. German and English models are
+included for offline use. RapidOCR can miss short notes and needs more memory. It limits the
+shared processing budget to one concurrent page per 2 GiB after reserving 512 MiB, with a
+minimum of one page. An 8 GiB worker can run up to three pages at once. This estimate cannot
+guarantee sufficient memory for every page. See [worker setup](ocr-workers.md#recognition-settings).
+
+Both engines first use Tesseract to estimate the page direction. With weak evidence, a small
+local model checks a cropped preview of the marks on the page. It needs a score of at least
+0.85 to suggest a rotation. Only the preview is cropped for this step. OCRmyPDF applies the
+rotation to the complete page and handles deskew separately. Use
+`SCAN_OCR_ORIENTATION=builtin` to disable the extra check.
+
 ## Blank Page Removal
 
-Blank-page removal is enabled by default for PDF scans. Analysis ignores the outer three percent
-of the embedded page image so the scanner border and edge shadows are not mistaken for content.
+Blank-page removal is enabled by default for PDF scans. A page needs a single directly embedded
+image to qualify. The first check samples the image away from the outer 3% on each side.
+With the defaults, fewer than 0.3% of samples must be darker than 230 and average brightness
+must reach 248. At those exact settings, pale or uneven sheets also qualify if the mean reaches
+232 and fewer than 0.01% of samples fall below 198. Changing any threshold disables this
+additional test.
+
+Before removing a candidate, the detector looks for groups of sharp strokes at full resolution,
+including in the margin. It ignores isolated dust, long feed streaks and scanner frames.
+A check mark, short note, stamp or page number can preserve the page even when OCR misses it.
+The page also stays if Poppler finds letters or digits or cannot verify the text layer.
+Punch holes and text read through thin paper can therefore leave extra pages. If every page
+qualifies for removal, the assembled document keeps one.
+
+For important originals, keep the source PDF while checking results on your own scans.
+Disabling **Remove blanks** in a preset preserves every page.
 
 Use **Scan Settings → Blank-page detection** to tune the white, content-ratio, and mean-brightness
 thresholds. These values are stored once in `.scanner-settings.json` and are shared by web scans,

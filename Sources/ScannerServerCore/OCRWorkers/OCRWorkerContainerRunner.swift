@@ -14,6 +14,8 @@ public struct OCRWorkerContainerConfiguration: Equatable, Sendable {
     public let userID: Int
     public let groupID: Int
     public let directExecution: Bool
+    public let engine: OCRRecognitionEngine
+    public let useBuiltinOrientation: Bool
 
     public init(
         runtime: String = "container",
@@ -23,7 +25,9 @@ public struct OCRWorkerContainerConfiguration: Equatable, Sendable {
         workspaceRoot: URL = Self.defaultWorkspaceRoot,
         userID: Int = Int(getuid()),
         groupID: Int = Int(getgid()),
-        directExecution: Bool = false
+        directExecution: Bool = false,
+        engine: OCRRecognitionEngine = .tesseract,
+        useBuiltinOrientation: Bool = false
     ) {
         self.runtime = runtime
         self.image = image
@@ -33,6 +37,8 @@ public struct OCRWorkerContainerConfiguration: Equatable, Sendable {
         self.userID = userID
         self.groupID = groupID
         self.directExecution = directExecution
+        self.engine = engine
+        self.useBuiltinOrientation = useBuiltinOrientation
     }
 
     public static var defaultWorkspaceRoot: URL {
@@ -51,6 +57,7 @@ public struct OCRWorkerContainerConfiguration: Equatable, Sendable {
               Array(arguments.suffix(2)) == ["/work/source.pdf", "/work/result.pdf"] else {
             throw OCRWorkerContainerError.invalidJob
         }
+        arguments.insert(contentsOf: engine.arguments, at: 0)
         if let jobsIndex = arguments.firstIndex(of: "--jobs") {
             guard arguments.indices.contains(jobsIndex + 1) else {
                 throw OCRWorkerContainerError.invalidJob
@@ -69,6 +76,9 @@ public struct OCRWorkerContainerConfiguration: Equatable, Sendable {
             return ProcessRequest(
                 executable: "ocrmypdf",
                 arguments: arguments,
+                environment: useBuiltinOrientation
+                    ? ProcessInfo.processInfo.environment.merging(["SCAN_OCR_ORIENTATION": "builtin"]) { _, value in value }
+                    : nil,
                 workingDirectory: workspace
             )
         }
@@ -107,8 +117,8 @@ public struct OCRWorkerContainerConfiguration: Equatable, Sendable {
                 "--env", "TMPDIR=/work/.tmp",
                 "--workdir", "/work",
                 "--volume", "\(workspace.path):/work",
-                image,
-            ] + containerCommand,
+            ] + (useBuiltinOrientation ? ["--env", "SCAN_OCR_ORIENTATION=builtin"] : [])
+                + [image] + containerCommand,
             workingDirectory: workspace
         )
     }

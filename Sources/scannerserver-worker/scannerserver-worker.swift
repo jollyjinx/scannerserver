@@ -4,6 +4,7 @@ import JLog
 import ScannerServerCore
 
 extension JLog.Level: @retroactive ExpressibleByArgument {}
+extension OCRRecognitionEngine: ExpressibleByArgument {}
 
 private let directOCRDefault = ProcessInfo.processInfo.environment["SCANNERSERVER_WORKER_DIRECT"]
     .map { ["1", "true", "yes", "on"].contains($0.lowercased()) } ?? false
@@ -31,7 +32,10 @@ struct ScannerServerWorkerCommand: AsyncParsableCommand {
     @Option(help: "CPUs advertised and used for concurrent one-page OCR jobs.")
     var cpus: Int = workerCPUDefault
 
-    @Option(help: "Optional safety cap for concurrent OCR jobs; defaults to --cpus.")
+    @Option(help: "OCR engine on this worker. RapidOCR also limits jobs according to RAM.")
+    var ocrEngine = OCRRecognitionEngine(environment: ProcessInfo.processInfo.environment)
+
+    @Option(help: "Optional safety cap for concurrent OCR jobs.")
     var maxConcurrentJobs: Int?
 
     @Option(name: .customLong("jobs"), help: .hidden)
@@ -89,7 +93,8 @@ struct ScannerServerWorkerCommand: AsyncParsableCommand {
         }
         let capacity = OCRWorkerCapacity(
             cpuCount: cpus,
-            maximumConcurrentJobs: maxConcurrentJobs ?? legacyJobLimit
+            maximumConcurrentJobs: maxConcurrentJobs ?? legacyJobLimit,
+            engine: ocrEngine
         )
         let serverURL = try await resolveServerURL()
         let controlClient = try OCRWorkerHTTPClient(serverURL: serverURL)
@@ -109,6 +114,7 @@ struct ScannerServerWorkerCommand: AsyncParsableCommand {
             ocrLanguages: languages.sorted(),
             capabilities: [
                 OCRWorkerCapability.cropPDFPages,
+                OCRWorkerCapability.legacyRemoveBlankPDFPages,
                 OCRWorkerCapability.removeBlankPDFPages,
             ]
         )
@@ -122,7 +128,9 @@ struct ScannerServerWorkerCommand: AsyncParsableCommand {
                 cpuLimitPerJob: capacity.cpuLimitPerJob,
                 memory: memoryPerJob,
                 workspaceRoot: URL(fileURLWithPath: workspace, isDirectory: true),
-                directExecution: directOCR
+                directExecution: directOCR,
+                engine: ocrEngine,
+                useBuiltinOrientation: ProcessInfo.processInfo.environment["SCAN_OCR_ORIENTATION"] == "builtin"
             )
         )
         try await OCRWorkerRuntimeModule(
