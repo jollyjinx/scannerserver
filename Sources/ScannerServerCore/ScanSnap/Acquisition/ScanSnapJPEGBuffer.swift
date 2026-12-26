@@ -3,6 +3,8 @@ import Foundation
 struct ScanSnapJPEGBuffer: Sendable {
     private(set) var bytes: [UInt8]
     let maximumBytes: Int
+    private var jpegStart: Int?
+    private var searchOffset = 0
 
     init(bytes: [UInt8] = [], maximumBytes: Int = ScanSnapAcquisitionPacketBuilder.maximumImageBytes) {
         self.bytes = bytes
@@ -17,18 +19,26 @@ struct ScanSnapJPEGBuffer: Sendable {
     }
 
     mutating func extractJPEG() throws -> Data? {
-        guard let start = marker([0xFF, 0xD8], from: bytes.startIndex) else {
-            if bytes.count >= maximumBytes {
-                throw ScanSnapAcquisitionError.invalidJPEG
+        // A Wi-Fi read may split either marker. Leave the last byte for the
+        // next read instead of rescanning the entire image for each chunk.
+        if jpegStart == nil {
+            guard let start = marker([0xFF, 0xD8], from: searchOffset) else {
+                if bytes.count >= maximumBytes { throw ScanSnapAcquisitionError.invalidJPEG }
+                searchOffset = max(0, bytes.count - 1)
+                return nil
             }
-            return nil
+            jpegStart = start
+            searchOffset = start + 2
         }
-        guard let end = marker([0xFF, 0xD9], from: start + 2) else {
+        guard let start = jpegStart, let end = marker([0xFF, 0xD9], from: searchOffset) else {
+            searchOffset = max(searchOffset, bytes.count - 1)
             return nil
         }
 
         let jpeg = Data(bytes[start..<(end + 2)])
         bytes.removeSubrange(bytes.startIndex..<(end + 2))
+        jpegStart = nil
+        searchOffset = 0
         return jpeg
     }
 

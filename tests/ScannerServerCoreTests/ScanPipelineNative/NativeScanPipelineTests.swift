@@ -62,19 +62,19 @@ struct NativeScanPipelineTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.work.path))
     }
 
-    @Test("Non-OCR multipage source is also published before blank removal and crop")
-    func nonOCRMultipagePDFPublishesImmediately() async throws {
+    @Test("Wi-Fi publishes immediately and skips metadata work only for a matching creator",
+          arguments: [nil, "Other", "ScanSnap"] as [String?])
+    func nonOCRMultipagePDFPublishesImmediately(embedded: String?) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let timestamp = "2026-07-10.142305"
         let finalPDF = fixture.output.appendingPathComponent("\(timestamp).pdf")
-        let executor = FakeNativeScanProcessExecutor(stubs: [
-            .result(ProcessResult(exitStatus: 0)),
-        ])
+        let matches = embedded == "ScanSnap"
+        let executor = FakeNativeScanProcessExecutor(stubs: matches ? [] : [.result(ProcessResult(exitStatus: 0))])
         let wifiAcquirer = FakeScanSnapWiFiAcquirer(stubs: [
             .materialize(
                 Data("multipage-pdf".utf8),
-                ScanSnapWiFiAcquisitionResult(pageCount: 2)
+                ScanSnapWiFiAcquisitionResult(pageCount: 2, embeddedPDFCreator: embedded)
             ),
         ])
         let pipeline = fixture.pipeline(executor: executor, wifiAcquirer: wifiAcquirer)
@@ -96,7 +96,8 @@ struct NativeScanPipelineTests {
             exitStatus: 0,
             standardOutput: "\(finalPDF.path)\n"
         ))
-        #expect(await executor.requests().map(\.executable) == ["set-pdf-creator"])
+        #expect(await wifiAcquirer.requests().first?.pdfCreator == "ScanSnap")
+        #expect(await executor.requests().map(\.executable) == (matches ? [] : ["set-pdf-creator"]))
         #expect(try Data(contentsOf: finalPDF) == Data("multipage-pdf".utf8))
     }
 

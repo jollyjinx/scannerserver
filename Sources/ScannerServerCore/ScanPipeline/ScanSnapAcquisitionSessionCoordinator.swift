@@ -8,11 +8,22 @@ public enum ScanSnapAcquisitionSessionMode: Sendable, Hashable {
 /// reuse stale protocol state.
 public actor ScanSnapAcquisitionSessionCoordinator {
     private var nextMode: ScanSnapAcquisitionSessionMode = .registerFresh
+    private var onFeederEmpty: (@Sendable () async -> Void)?
 
     public init() {}
 
-    public func prepareForAcquisition(reusingArmedSession: Bool) {
+    public func prepareForAcquisition(
+        reusingArmedSession: Bool,
+        onFeederEmpty: (@Sendable () async -> Void)? = nil
+    ) {
         nextMode = reusingArmedSession ? .reuseArmed : .registerFresh
+        self.onFeederEmpty = onFeederEmpty
+    }
+
+    package func feederDidEmpty() async {
+        let notify = onFeederEmpty
+        onFeederEmpty = nil
+        await notify?()
     }
 
     public func consumeForAcquisition() -> ScanSnapAcquisitionSessionMode {

@@ -60,6 +60,144 @@ func acceptedButtonScanDebounceAndCooldown() async {
     #expect(await lifecycle.state.buttonScanInFlight)
 }
 
+@Test("A new press while publishing the previous document starts one follow-up scan",
+      arguments: [1_325, 241, 3_249, 2_229] as [UInt64])
+func pressDuringFinalization(leadMilliseconds: UInt64) async throws {
+    // Measured arrival times relative to the previous job finishing. Each press
+    // sends three notices, sometimes straddling completion and the cooldown.
+    let dispatcher = ButtonFakeScanDispatcher()
+    let clock = ButtonFakeClock(1_000)
+    let lifecycle = makeLifecycle(dispatcher: dispatcher, clock: clock)
+    await lifecycle.runMaintenance()
+    try #require(await eventually { await lifecycle.state.isArmed })
+    try #require(await lifecycle.processNotice(buttonNotice()) == .scanStarted(modeID: "button-default"))
+    try #require(await lifecycle.scanDidStart(buttonNoticeConfirmsSession: true))
+    await lifecycle.feederDidEmpty()
+
+    let finish: UInt64 = 12_000
+    let packets = [0, 505, 1_010].map { finish - leadMilliseconds + UInt64($0) }
+    for time in packets where time < finish {
+        let result = await lifecycle.processNotice(buttonNotice(), atMilliseconds: time)
+        #expect(result == (time == packets.first ? .scanQueued : .ignored(.debounce)))
+    }
+    #expect(await dispatcher.startedModes.count == 1)
+    await clock.set(finish)
+    await lifecycle.scanDidFinish()
+    #expect(await dispatcher.startedModes.count == 2)
+    for time in packets where time >= finish {
+        _ = await lifecycle.processNotice(buttonNotice(), atMilliseconds: time)
+    }
+    await clock.set(22_000)
+    await lifecycle.scanDidFinish()
+    #expect(await dispatcher.startedModes.count == 2)
+    await lifecycle.stop()
+}
+
+@Test("A distinct button burst can precede the last Wi-Fi image or straddle the empty status",
+      arguments: [1_230, 3_631, 839] as [UInt64])
+func pressDuringImageTransfer(leadMilliseconds: UInt64) async throws {
+    let dispatcher = ButtonFakeScanDispatcher()
+    let clock = ButtonFakeClock(1_000)
+    let lifecycle = makeLifecycle(dispatcher: dispatcher, clock: clock)
+    await lifecycle.runMaintenance()
+    try #require(await eventually { await lifecycle.state.isArmed })
+    let first = buttonNotice(port: 50_027)
+    let next = buttonNotice(port: 49_995)
+    try #require(await lifecycle.processNotice(first) == .scanStarted(modeID: "button-default"))
+    try #require(await lifecycle.scanDidStart(buttonNoticeConfirmsSession: true))
+    for time: UInt64 in [1_505, 2_010] {
+        #expect(await lifecycle.processNotice(first, atMilliseconds: time) == .ignored(.debounce))
+    }
+
+    // On the iX500 the motor stops while the server is still receiving images.
+    let empty: UInt64 = 12_000
+    let burst = [0, 505, 1_010].map { empty - leadMilliseconds + UInt64($0) }
+    for time in burst where time < empty {
+        let result = await lifecycle.processNotice(next, atMilliseconds: time)
+        #expect(result == (time == burst.first ? .scanQueued : .ignored(.debounce)))
+    }
+    await lifecycle.feederDidEmpty()
+    for time in burst where time >= empty {
+        #expect(await lifecycle.processNotice(next, atMilliseconds: time) == .ignored(.debounce))
+    }
+    #expect(await dispatcher.startedModes.count == 1)
+    await clock.set(15_000)
+    await lifecycle.scanDidFinish()
+    #expect(await dispatcher.startedModes.count == 2)
+    await lifecycle.stop()
+}
+
+@Test("A press during a web scan cannot queue a scan through a trailing packet or an invalid notice")
+func busyPressCrossesFeederBoundary() async throws {
+    let dispatcher = ButtonFakeScanDispatcher()
+    let lifecycle = makeLifecycle(dispatcher: dispatcher)
+    await lifecycle.runMaintenance()
+    try #require(await eventually { await lifecycle.state.isArmed })
+    try #require(await lifecycle.scanDidStart())
+    #expect(await lifecycle.processNotice(buttonNotice(), atMilliseconds: 10_000) == .ignored(.scanRunning))
+    await lifecycle.feederDidEmpty()
+    #expect(await lifecycle.processNotice(buttonNotice(), atMilliseconds: 10_500) == .ignored(.debounce))
+    #expect(await lifecycle.processNotice(
+        buttonNotice(source: "192.168.1.99"), atMilliseconds: 14_000
+    ) == .ignored(.unexpectedSource))
+    #expect(await lifecycle.processNotice(
+        buttonNotice(bytes: []), atMilliseconds: 14_000
+    ) == .ignored(.invalidNotice))
+    await lifecycle.scanDidFinish(atMilliseconds: 16_000)
+    #expect(await dispatcher.startedModes.isEmpty)
+    await lifecycle.stop()
+}
+
+@Test("Each handoff remembers the initiating UDP source even with time filters disabled")
+func repeatedButtonBurstsAcrossScans() async throws {
+    let dispatcher = ButtonFakeScanDispatcher()
+    let lifecycle = makeLifecycle(
+        configuration: ScanSnapButtonConfiguration(debounceMilliseconds: 0, cooldownMilliseconds: 0),
+        dispatcher: dispatcher
+    )
+    await lifecycle.runMaintenance()
+    try #require(await eventually { await lifecycle.state.isArmed })
+    let first = buttonNotice(port: 50_027)
+    let next = buttonNotice(port: 49_995)
+    try #require(await lifecycle.processNotice(first) == .scanStarted(modeID: "button-default"))
+    try #require(await lifecycle.scanDidStart(buttonNoticeConfirmsSession: true))
+    #expect(await lifecycle.processNotice(first) == .ignored(.scanRunning))
+    #expect(await lifecycle.processNotice(next) == .scanQueued)
+    #expect(await lifecycle.processNotice(buttonNotice(port: 58_675)) == .ignored(.debounce))
+    await lifecycle.feederDidEmpty()
+    await lifecycle.scanDidFinish()
+    try #require(await lifecycle.scanDidStart(buttonNoticeConfirmsSession: true))
+    #expect(await lifecycle.processNotice(next) == .ignored(.scanRunning))
+    await lifecycle.feederDidEmpty()
+    await lifecycle.scanDidFinish()
+    #expect(await dispatcher.startedModes.count == 2)
+    await lifecycle.stop()
+}
+
+@Test("A queued press is discarded when the scanner changes, restarts or stops",
+      arguments: ["change", "restart", "stop"])
+func pendingPressInvalidation(reason: String) async throws {
+    let provider = ButtonFakeScannerProvider()
+    let dispatcher = ButtonFakeScanDispatcher()
+    let lifecycle = makeLifecycle(scannerProvider: provider, dispatcher: dispatcher)
+    await lifecycle.runMaintenance()
+    try #require(await eventually { await lifecycle.state.isArmed })
+    try #require(await lifecycle.scanDidStart())
+    await lifecycle.feederDidEmpty()
+    #expect(await lifecycle.processNotice(buttonNotice(), atMilliseconds: 10_000) == .scanQueued)
+    switch reason {
+    case "change":
+        var scanner = buttonScannerConfiguration()
+        scanner.scannerIPAddress = "192.168.1.99"
+        await provider.set(scanner)
+    case "restart": await lifecycle.requestRearm()
+    default: await lifecycle.stop()
+    }
+    await lifecycle.scanDidFinish(atMilliseconds: 11_000)
+    #expect(await dispatcher.startedModes.isEmpty)
+    await lifecycle.stop()
+}
+
 @Test("Busy scans defer arming; unreachable scanners retry and post-scan hook rearms")
 func busyReachabilityRetryAndRearm() async {
     let dispatcher = ButtonFakeScanDispatcher()

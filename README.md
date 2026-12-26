@@ -85,6 +85,13 @@ Wi-Fi scan, pages can enter OCR, crop, and blank filtering as they arrive instea
 feeder to empty. The final searchable document is assembled in source order and published
 atomically.
 
+After the last sheet comes out of a button scan, load the next document and press once.
+The server remembers one new press even while the previous images are still arriving over
+Wi-Fi. The **Scan** page shows **Next scan queued** until the server starts the next
+scan or clears the request. The scanner's own light may stop flashing while the request
+is pending. The server waits for the scanner to report an empty feeder and for the
+previous scan to finish successfully. Background OCR can continue during the next scan.
+
 ### Output and failure safety
 
 The default multipage PDF flow publishes both files:

@@ -556,6 +556,50 @@ struct ScannerServerApplicationTests {
         }
     }
 
+    @Test("Scan page shows a queued press until the session resets")
+    func queuedButtonPress() async throws {
+        let fixture = try HTTPFixture(environment: [
+            "SCAN_BACKEND": "wifi", "SCANNER_IP": "192.168.1.44", "SCANSNAP_PAIRING_KEY": "fixture-key",
+        ])
+        defer { fixture.remove() }
+        let changes = ScanSnapButtonConfigurationChangeCoordinator()
+        let updates = fixture.scanJobs.webUpdates
+        let lifecycle = ScanSnapButtonLifecycleActor(
+            udpTransportFactory: ButtonFakeUDPFactory(),
+            scannerProvider: ButtonFakeScannerProvider(),
+            modeProvider: ButtonFakeModeProvider(),
+            scanDispatcher: ButtonFakeScanDispatcher(),
+            reachability: ButtonFakeReachability(),
+            armer: ButtonFakeArmer(),
+            webUpdates: updates,
+            clock: ButtonFakeClock(1_000)
+        )
+        await changes.attach(lifecycle: lifecycle)
+        await lifecycle.runMaintenance()
+        try #require(await eventually { await lifecycle.state.isArmed })
+        try #require(await lifecycle.processNotice(buttonNotice()) == .scanStarted(modeID: "button-default"))
+        try #require(await lifecycle.scanDidStart(buttonNoticeConfirmsSession: true))
+        let application = try fixture.application(buttonConfigurationChanges: changes)
+        try await application.test(.router) { client in
+            let revision = await updates.currentRevision
+            try await client.execute(uri: "/", method: .get) { response in
+                #expect(!String(buffer: response.body).contains("Next scan queued"))
+            }
+            try #require(await lifecycle.processNotice(buttonNotice(port: 49_995), atMilliseconds: 8_000) == .scanQueued)
+            let queuedRevision = await updates.currentRevision
+            #expect(queuedRevision > revision)
+            try await client.execute(uri: "/", method: .get) { response in
+                #expect(String(buffer: response.body).contains(#"role="status">Next scan queued"#))
+            }
+            await lifecycle.requestRearm()
+            #expect(await updates.currentRevision > queuedRevision)
+            try await client.execute(uri: "/", method: .get) { response in
+                #expect(!String(buffer: response.body).contains("Next scan queued"))
+            }
+        }
+        await lifecycle.stop()
+    }
+
     @Test("Configured scanner setup is separate from scan controls")
     func configuredSetupIsSeparate() async throws {
         let fixture = try HTTPFixture(environment: ["SCAN_BACKEND": "wifi"])
@@ -1482,7 +1526,8 @@ private struct HTTPFixture: Sendable {
 
     func application(
         scannerSetup: (any ScannerSetupServing)? = nil,
-        scannerReachability: ScanSnapReachabilityState? = nil
+        scannerReachability: ScanSnapReachabilityState? = nil,
+        buttonConfigurationChanges: ScanSnapButtonConfigurationChangeCoordinator? = nil
     ) throws -> some ApplicationProtocol {
         let dependencies = ScannerServerDependencies(
             settingsStore: settingsStore,
@@ -1498,7 +1543,8 @@ private struct HTTPFixture: Sendable {
             ),
             ocrTextExtractor: ocrTextExtractor,
             scannerReachability: scannerReachability,
-            environment: environment
+            environment: environment,
+            buttonConfigurationChanges: buttonConfigurationChanges
         )
         return try ScannerServerApplication.make(
             configuration: ScannerServerServiceConfiguration(hostname: "127.0.0.1", port: 8080),

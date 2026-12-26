@@ -11,7 +11,7 @@ struct ScanSnapWiFiProtocolTranscriptTests {
           arguments: [false, true], [1, 7, Int.max])
     func acquisition(reusesArmedSession: Bool, fragmentSize: Int) async throws {
         let steps = (reusesArmedSession ? [] : armSession())
-            + retainRegistration() + beginAcquisition()
+            + retainRegistration(alreadyArmed: reusesArmedSession) + beginAcquisition()
             + sheet(front: Wire.jpegSide0, back: Wire.jpegSide1, status: Wire.feederEmpty)
             + finishAcquisition()
         let fixture = try WiFiTranscriptFixture(steps, fragmentSize: fragmentSize)
@@ -67,7 +67,7 @@ struct ScanSnapWiFiProtocolTranscriptTests {
     func transferContinuation(simplex: Bool) async throws {
         let fixture = try WiFiTranscriptFixture(
             firstTransfer()
-                + armSession() + retainRegistration() + beginAcquisition()
+                + armSession() + retainRegistration(alreadyArmed: false) + beginAcquisition()
                 + sheet(front: Wire.jpegSide2, back: Wire.jpegSide3, status: Wire.feederEmpty)
                 + finishAcquisition(),
             fragmentSize: 7
@@ -89,7 +89,7 @@ struct ScanSnapWiFiProtocolTranscriptTests {
         let fixture = try WiFiTranscriptFixture(
             retainRegistration() + beginAcquisition()
                 + [.write("acquisition", Wire.scanSide0), .read("acquisition", Wire.rejected)]
-                + finishAcquisition()
+                + finishAcquisition(feederEmpty: false)
         )
         defer { fixture.remove() }
 
@@ -106,9 +106,9 @@ struct ScanSnapWiFiProtocolTranscriptTests {
     func laterRejection() async throws {
         let fixture = try WiFiTranscriptFixture(
             firstTransfer()
-                + armSession() + retainRegistration() + beginAcquisition()
+                + armSession() + retainRegistration(alreadyArmed: false) + beginAcquisition()
                 + [.write("acquisition", Wire.scanSide0), .read("acquisition", Wire.rejected)]
-                + finishAcquisition()
+                + finishAcquisition(feederEmpty: false)
         )
         defer { fixture.remove() }
 
@@ -132,7 +132,7 @@ struct ScanSnapWiFiProtocolTranscriptTests {
                 + [.connect("acquisition", port: 53_218, timeout: 10_000),
                    .read("acquisition", Wire.hello),
                    .write("acquisition", Wire.setup0), .read("acquisition", hexBytes(response))]
-                + finishAcquisition(),
+                + finishAcquisition(feederEmpty: false),
             fragmentSize: 1
         )
         defer { fixture.remove() }
@@ -151,7 +151,7 @@ struct ScanSnapWiFiProtocolTranscriptTests {
             retainRegistration() + beginAcquisition()
                 + [.write("acquisition", Wire.scanSide0),
                    .read("acquisition", Wire.hello + [0xFF, 0xD8]), .cancelRead("acquisition")]
-                + finishAcquisition()
+                + finishAcquisition(feederEmpty: false)
         )
         defer { fixture.remove() }
 
@@ -165,8 +165,11 @@ struct ScanSnapWiFiProtocolTranscriptTests {
     }
 }
 
-private func retainRegistration() -> [Step] {
-    [.openUDP("retain"), .bindUDP("retain")]
+private func retainRegistration(alreadyArmed: Bool = true) -> [Step] {
+    if alreadyArmed {
+        return [.openUDP("retain"), .bindUDP("retain"), .sendUDP("retain", Wire.heartbeat), .closeUDP("retain")]
+    }
+    return [.openUDP("retain"), .bindUDP("retain")]
         + Array(repeating: [Step.sendUDP("retain", Wire.heartbeat),
                             .receiveUDP("retain", timeout: 2_000), .sleep(500)], count: 3).flatMap { $0 }
         + [.closeUDP("retain")]
@@ -222,11 +225,13 @@ private func sheet(front: [UInt8], back: [UInt8], status: [UInt8], sideBase: Int
      .write("acquisition", Wire.stateCommand), .read("acquisition", Wire.acknowledgement),
      .write("acquisition", Wire.endCommand), .read("acquisition", Wire.acknowledgement),
      .write("acquisition", Wire.statusCommand), .read("acquisition", status)]
+        + (status == Wire.feederEmpty ? [.feederEmpty] : [])
 }
 
-private func finishAcquisition() -> [Step] {
-    [.shutdown("acquisition"), .read("acquisition", []), .close("acquisition"), .sleep(1_000),
-     .connect("finalization", port: 53_218, timeout: 5_000), .read("finalization", Wire.hello),
+private func finishAcquisition(feederEmpty: Bool = true) -> [Step] {
+    [.shutdown("acquisition"), .read("acquisition", []), .close("acquisition")]
+        + (feederEmpty ? [] : [.sleep(1_000)])
+        + [.connect("finalization", port: 53_218, timeout: 5_000), .read("finalization", Wire.hello),
      .write("finalization", Wire.buttonInit6), .read("finalization", Wire.acknowledgement),
      .shutdown("finalization"), .read("finalization", [0x7F]), .read("finalization", []),
      .close("finalization")]
@@ -236,7 +241,7 @@ private func firstTransfer() -> [Step] {
     retainRegistration() + beginAcquisition()
         + sheet(front: Wire.jpegSide0, back: Wire.jpegSide1, status: Wire.nonterminalStatus)
         + [.write("acquisition", Wire.scanSide2), .read("acquisition", [])]
-        + finishAcquisition()
+        + finishAcquisition(feederEmpty: false)
 }
 
 private struct WiFiTranscriptFixture: Sendable {
@@ -262,7 +267,14 @@ private struct WiFiTranscriptFixture: Sendable {
         )
         client = ScanSnapWiFiAcquisitionClient(
             connectionFactory: network, udpTransportFactory: network,
-            sessionArmer: armer, sleeper: network
+            sessionArmer: armer, sleeper: network,
+            onFeederEmpty: { [script] in
+                do {
+                    try await script.consume(.feederEmpty)
+                } catch {
+                    Issue.record(error)
+                }
+            }
         )
     }
 

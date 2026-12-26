@@ -239,12 +239,17 @@ Every scan start now performs an explicit one-shot session handoff:
 1. Stop the 500 ms heartbeat while acquisition owns the scanner.
 2. Send D6 on TCP `53218`, consume the complete 40-byte VENS acknowledgement, half-close the client
    write side, and wait for the scanner to close its side.
-3. Start the Swift acquisition state machine in retained-session mode. It skips UDP registration,
-   the first pairing handshake, and initialization sequence, then continues with the acquisition
-   re-registration and scan commands using the same client IP and MAC.
-4. After successful acquisition and source publication, resume the heartbeat for the retained
-   session without registering again. Blank removal, crop, and OCR continue independently in the
-   background queue.
+3. Refresh a retained registration with one best-effort UDP heartbeat using the same client IP
+   and MAC. Proceed directly to the acquisition commands. Fresh sessions and additional transfer
+   batches still use the full handshake and three refreshes spaced 500 ms apart.
+4. After terminal feeder-empty status, close the transfer and begin D6 immediately. Keep the
+   one-second settling time for incomplete transfers, intermediate batches and error recovery.
+5. The native Wi-Fi writer includes the configured creator and producer in PDF Info and XMP
+   while assembling a new multipage PDF. This avoids launching ExifTool to read and then
+   rewrite a file we just created. Other sources retain the existing metadata step.
+6. After successful acquisition and source publication, hand a queued scan the retained
+   session or resume the idle heartbeat. Blank removal, crop and OCR continue independently
+   in the background queue.
 
 The Swift acquisition client's scan cleanup also finishes its TCP command sequence with D6. D6 should
 therefore be understood as command-sequence finalization, not proof that scanner-side ownership has
@@ -268,6 +273,43 @@ lifecycle cancels and drains that recovery attempt, reclaims the scanner-confirm
 hands it to acquisition. Without this rule, the notice could race recovery, run as a fresh session,
 and leave the button unavailable during another 40–60 second registration cycle.
 
+The iX500 can accept the next document while the server is still receiving images. In hardware
+captures each press produced three UDP notices about 500 ms apart, with the same source port
+within a burst and a different port for each new press. Three follow-up bursts started 1.23,
+3.63 and 0.84 seconds before the terminal feeder status. Other presses arrived during D6
+cleanup and document publication, which together took another 3–4 seconds before the
+settling delay and separate metadata pass were removed.
+
+During a button scan, remember one validated press from a different source port after debounce,
+even if the terminal status has yet to arrive. The initiating burst cannot queue itself. A web
+scan has no initiating burst to compare against, so it only accepts follow-up presses after
+the terminal status. Notices that repeat across this boundary are still suppressed.
+
+Only after both terminal feeder-empty status and successful job completion does the lifecycle
+recheck the scanner configuration and start the queued scan with the current button default,
+handing the retained session directly to acquisition. An intermediate transfer boundary or
+an early end with partial pages cannot trigger a follow-up scan.
+Only this queued press bypasses the new cooldown. Failure, cancellation, scanner replacement,
+rearming or shutdown discards the pending press.
+
+The Scan page reads this same pending slot and refreshes on queue and completion. The iX500's
+brief button flash does not indicate how long the server holds a press. The implemented
+Wi-Fi protocol has no separate command for the lamp.
+
+### Measuring the handoff
+
+In the December 2026 iX500 test, eight button scans produced eight source PDFs with
+38 sides. All seven queued presses arrived during transfer. Time from each first UDP
+notice to the next front-side scan command ranged from 5.9 to 19.8 seconds (median
+6.5 seconds). The previous transfer still needed 2.7–16.4 seconds. After terminal
+status, finalization and setup took 2.3–3.5 seconds, including 0.08–0.43 seconds
+between the two D6 connections for PDF publication and job dispatch. These are
+observations on one network, not protocol timeouts.
+
+For timing, use the first notice of the queued burst, the terminal status log, and the
+first front-side scan command on the next acquisition connection. The job-start log
+precedes the setup commands. Neither timestamp measures physical motor movement.
+
 Draining a cancelled recovery depends on unrelated native document tools not blocking Swift's
 cooperative executor. Their pipe reads and process waits run on a dedicated blocking queue so a
 long `pdfimages` or OCR operation cannot postpone this handoff or stall HTTP requests.
@@ -284,6 +326,9 @@ Useful log lines:
 ```text
 ScanSnap button client armed
 ScanSnap button client resumed after scan
+Queued scanner button press during image transfer
+ScanSnap image transfer complete with a button press queued
+Queued scanner button press while finishing the previous document
 Scanner button notice reclaimed the session during recovery
 ScanSnap startup advertisement received from <scanner-ip>
 Started scan from scanner button notice from <scanner-ip>

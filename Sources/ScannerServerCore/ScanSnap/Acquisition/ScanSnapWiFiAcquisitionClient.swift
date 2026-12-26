@@ -13,6 +13,7 @@ public struct ScanSnapWiFiAcquisitionClient: ScanSnapWiFiAcquiring {
     private let network: any ScanSnapSetupNetworkProviding
     private let sleeper: any ScanSnapSleeper
     private let pdfWriter: ScanSnapPDFWriter
+    private let onFeederEmpty: (@Sendable () async -> Void)?
 
     public init(
         connectionFactory: any ScanSnapTCPConnectionFactory = POSIXScanSnapTCPConnectionFactory(),
@@ -20,7 +21,8 @@ public struct ScanSnapWiFiAcquisitionClient: ScanSnapWiFiAcquiring {
         sessionArmer: any ScanSnapButtonArming = ScanSnapButtonSessionArmer(),
         network: any ScanSnapSetupNetworkProviding = SystemScanSnapSetupNetworkProvider(),
         sleeper: any ScanSnapSleeper = TaskScanSnapSleeper(),
-        pdfWriter: ScanSnapPDFWriter = ScanSnapPDFWriter()
+        pdfWriter: ScanSnapPDFWriter = ScanSnapPDFWriter(),
+        onFeederEmpty: (@Sendable () async -> Void)? = nil
     ) {
         self.connectionFactory = connectionFactory
         self.udpTransportFactory = udpTransportFactory
@@ -28,6 +30,7 @@ public struct ScanSnapWiFiAcquisitionClient: ScanSnapWiFiAcquiring {
         self.network = network
         self.sleeper = sleeper
         self.pdfWriter = pdfWriter
+        self.onFeederEmpty = onFeederEmpty
     }
 
     public func acquire(
@@ -66,7 +69,8 @@ public struct ScanSnapWiFiAcquisitionClient: ScanSnapWiFiAcquiring {
         await bestEffortRetainRegistration(
             scanner: scanner,
             sourcePort: request.registrationSourcePort,
-            destinationPort: request.registrationPort
+            destinationPort: request.registrationPort,
+            alreadyArmed: request.reusesArmedSession
         )
 
         var pages: [Data] = []
@@ -106,11 +110,12 @@ public struct ScanSnapWiFiAcquisitionClient: ScanSnapWiFiAcquiring {
         }
 
         guard !pages.isEmpty else { throw ScanSnapAcquisitionError.noPages }
-        try await pdfWriter.write(pages: pages, to: request.outputURL)
+        try await pdfWriter.write(pages: pages, to: request.outputURL, creator: request.pdfCreator)
         diagnostics.append("Saved \(request.outputURL.path) (\(pages.count) pages)")
         return ScanSnapWiFiAcquisitionResult(
             pageCount: pages.count,
-            diagnostics: diagnostics.joined(separator: "\n") + "\n"
+            diagnostics: diagnostics.joined(separator: "\n") + "\n",
+            embeddedPDFCreator: request.pdfCreator
         )
     }
 
@@ -136,10 +141,16 @@ public struct ScanSnapWiFiAcquisitionClient: ScanSnapWiFiAcquiring {
                 pageBase: pageBase,
                 pageHandler: pageHandler
             )
+            // One document can span several transfers. Only the terminal
+            // feeder status allows a pending press to start the next job.
+            if batch.feederEmpty {
+                await onFeederEmpty?()
+            }
             await finishBatch(
                 connection: connection,
                 scanner: scanner,
-                configuration: sessionConfiguration
+                configuration: sessionConfiguration,
+                feederEmpty: batch.feederEmpty
             )
             return batch
         } catch {
@@ -335,19 +346,25 @@ public struct ScanSnapWiFiAcquisitionClient: ScanSnapWiFiAcquiring {
     private func finishBatch(
         connection: any ScanSnapTCPConnection,
         scanner: ScanSnapButtonScannerConfiguration,
-        configuration: ScanSnapButtonConfiguration
+        configuration: ScanSnapButtonConfiguration,
+        feederEmpty: Bool = false
     ) async {
         try? await connection.shutdownWriting()
         _ = try? await connection.read(maximumBytes: 1_024, timeoutMilliseconds: 2_000)
         await connection.close()
-        try? await sleeper.sleep(milliseconds: 1_000)
+        // The terminal status and TCP close already delimit the last sheet.
+        // Keep the settling time for incomplete transfers and recovery.
+        if !feederEmpty {
+            try? await sleeper.sleep(milliseconds: 1_000)
+        }
         try? await sessionArmer.releaseSession(scanner: scanner, configuration: configuration)
     }
 
     private func bestEffortRetainRegistration(
         scanner: ScanSnapButtonScannerConfiguration,
         sourcePort: UInt16,
-        destinationPort: UInt16
+        destinationPort: UInt16,
+        alreadyArmed: Bool = false
     ) async {
         guard let transport = try? await udpTransportFactory.makeTransport() else { return }
         do {
@@ -363,9 +380,12 @@ public struct ScanSnapWiFiAcquisitionClient: ScanSnapWiFiAcquiring {
                 host: scanner.scannerIPAddress,
                 port: destinationPort
             )
+            // A retained session already has a live registration. Refresh it
+            // the same way as the idle heartbeat, without waiting for replies.
             for _ in 0..<3 {
                 try Task.checkCancellation()
                 try await transport.send(packet, to: destination)
+                if alreadyArmed { break }
                 _ = try? await transport.receive(maximumBytes: 256, timeoutMilliseconds: 2_000)
                 try? await sleeper.sleep(milliseconds: 500)
             }

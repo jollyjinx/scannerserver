@@ -92,11 +92,20 @@ credentials to the repository or ordinary test fixtures.
 - Press the physical scan button once and confirm one scan starts with the configured default mode and `SCAN_TRIGGER=button`; the native client must not report registration error `-7`.
 - Confirm the handoff stops the UDP heartbeat, sends D6 on TCP `53218`, consumes
   the iX500's complete 40-byte VENS acknowledgement, half-closes the client write side, and observes
-  the scanner close before native acquisition continues with `--reuse-session`; there must be no
-  second full UDP registration or TCP pairing/initialization sequence.
+  the scanner close. Confirm a single UDP refresh followed by acquisition without a second
+  full registration or pairing sequence.
 - If acquisition fails, confirm the native diagnostic (including a registration status such as
   `-7`) appears both in the web status and the container log.
-- Press repeatedly during debounce, cooldown, and an active scan; confirm no duplicate scan starts.
+- Confirm repeat packets during debounce and cooldown cannot start duplicate scans.
+- Start a multi-sheet scan with the button. As soon as the last sheet comes out, load another
+  document and press once while the first job is still transferring images. Repeat with a press
+  during finalization. In each case confirm one queued press, one follow-up scan after success,
+  and two separate documents. Try three documents in succession to check the second handoff.
+- Watch the Scan page. Confirm **Next scan queued** persists after the lamp stops flashing
+  and clears when the next job starts or the previous job fails or is cancelled.
+- Compare the timestamps for the queued press, terminal image transfer, and next scan command.
+  Verify that D6 follows the final transfer close without a fixed pause. Check both PDF Info
+  and XMP with `exiftool -G1 -PDF:Creator -PDF:Producer -XMP-xmp:CreatorTool -XMP-pdf:Producer FILE.pdf`.
 - Wait for scan completion and confirm the retained session heartbeat resumes without a fresh
   registration or container restart.
 - Start a scan from the web UI, wait for completion, then press the physical button and confirm it starts another scan immediately.

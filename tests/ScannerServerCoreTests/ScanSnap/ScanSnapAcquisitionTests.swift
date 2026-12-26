@@ -53,6 +53,12 @@ struct ScanSnapAcquisitionTests {
 
         #expect(try stream.extractJPEG() == Data([0xFF, 0xD8, 3, 4, 0xFF, 0xD9]))
         #expect(stream.bytes == [9, 8, 7])
+        try stream.append([0xFF, 0xD8])
+        #expect(try stream.extractJPEG() == nil)
+        try stream.append([1, 0xFF, 0xD9, 0xFF, 0xD8, 2, 0xFF, 0xD9])
+        #expect(try stream.extractJPEG() == Data([0xFF, 0xD8, 1, 0xFF, 0xD9]))
+        #expect(try stream.extractJPEG() == Data([0xFF, 0xD8, 2, 0xFF, 0xD9]))
+        #expect(try stream.extractJPEG() == nil)
     }
 
     @Test("JPEG buffering enforces the acquisition safety limit")
@@ -81,6 +87,8 @@ struct ScanSnapAcquisitionTests {
         #expect(text.contains("/Count 2"))
         #expect(text.contains("/Width 2480 /Height 3507"))
         #expect(text.contains("/MediaBox [0 0 595.20 841.68]"))
+        #expect(!text.contains("/Metadata"))
+        #expect(!text.contains("/Info"))
         #expect(text.hasSuffix("%%EOF\n"))
         #expect(attributes[.posixPermissions] as? Int == 0o600)
     }
@@ -122,7 +130,8 @@ struct ScanSnapAcquisitionTests {
             simplex: false,
             reusesArmedSession: true,
             debug: true,
-            outputURL: output
+            outputURL: output,
+            pdfCreator: "Café & <📄> (\\)"
         )) { page in
             await arrivals.record(page)
         }
@@ -130,10 +139,28 @@ struct ScanSnapAcquisitionTests {
         #expect(result.pageCount == 2)
         #expect(result.diagnostics.contains("sheet 1 front"))
         #expect(result.diagnostics.contains("sheet 1 back"))
-        #expect(try Data(contentsOf: output).starts(with: Data("%PDF-1.4\n".utf8)))
+        #expect(result.embeddedPDFCreator == "Café & <📄> (\\)")
+        let data = try Data(contentsOf: output)
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(data.starts(with: Data("%PDF-1.4\n".utf8)))
+        #expect(text.contains("/Creator <FEFF00430061006600E9002000260020003CD83DDCC4003E00200028005C0029>"))
+        #expect(text.contains("<xmp:CreatorTool>Café &amp; &lt;📄&gt; (\\)</xmp:CreatorTool>"))
+        #expect(text.contains("/Producer (ScanSnap Linux)"))
+        #expect(text.contains("<pdf:Producer>ScanSnap Linux</pdf:Producer>"))
+        #expect(text.contains("/Info 9 0 R"))
+        #expect(text.contains("/Metadata 10 0 R"))
+        let xref = try #require(data.range(of: Data("xref\n0 11\n".utf8)))
+        #expect(text.contains("startxref\n\(xref.lowerBound)\n"))
+        let entries = String(decoding: data[xref.upperBound...], as: UTF8.self).split(separator: "\n")
+        try #require(entries.count >= 11)
+        for id in 1...10 {
+            let offset = try #require(Int(entries[id].prefix(10)))
+            try #require(offset < data.count && offset >= 0)
+            #expect(data[offset...].starts(with: "\(id) 0 obj\n".utf8))
+        }
         #expect(await armer.calls.isEmpty)
         #expect(await armer.releaseCalls.count == 1)
-        #expect(await udp.sends.count == 3)
+        #expect(await udp.sends.count == 1)
         #expect(await connection.didShutdownWriting)
         #expect(await connection.isClosed)
         #expect(await arrivals.pageNumbers == [1, 2])

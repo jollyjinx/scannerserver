@@ -48,7 +48,7 @@ public actor NativeScanPipeline: NativeScanExecuting {
 
     public init(
         executor: any ProcessExecutor,
-        wifiAcquirer: any ScanSnapWiFiAcquiring = ScanSnapWiFiAcquisitionClient(),
+        wifiAcquirer: (any ScanSnapWiFiAcquiring)? = nil,
         ocrQueue: OCRQueueActor? = nil,
         acquisitionSessions: ScanSnapAcquisitionSessionCoordinator = ScanSnapAcquisitionSessionCoordinator(),
         fileSystem: any NativeScanFileSystem = FoundationNativeScanFileSystem(),
@@ -56,7 +56,9 @@ public actor NativeScanPipeline: NativeScanExecuting {
         workDirectorySuffixProvider: @escaping WorkDirectorySuffixProvider = { UUID().uuidString }
     ) {
         self.executor = executor
-        self.wifiAcquirer = wifiAcquirer
+        self.wifiAcquirer = wifiAcquirer ?? ScanSnapWiFiAcquisitionClient {
+            await acquisitionSessions.feederDidEmpty()
+        }
         self.ocrQueue = ocrQueue
         self.acquisitionSessions = acquisitionSessions
         self.fileSystem = fileSystem
@@ -172,6 +174,7 @@ public actor NativeScanPipeline: NativeScanExecuting {
                     && streamingBatchID != nil)
                 try await processForMultipagePDF(
                     rawPDF: rawPDF,
+                    embeddedCreator: acquisition.wifi?.embeddedPDFCreator,
                     outputDirectory: outputDirectory,
                     timestamp: timestamp,
                     configuration: configuration,
@@ -205,7 +208,7 @@ public actor NativeScanPipeline: NativeScanExecuting {
                     pipelineOwnsWorkDirectory = false
                     try await ocrQueue.finishStreamingScan(
                         batchID: streamingBatchID,
-                        pageCount: acquisition.pageCount ?? 0
+                        pageCount: acquisition.wifi?.pageCount ?? 0
                     )
                     activeStreamingBatchID = nil
                 }
@@ -334,7 +337,7 @@ public actor NativeScanPipeline: NativeScanExecuting {
         workDirectory: URL,
         executor: NativeScanCapturingExecutor,
         streamingBatchID: UUID?
-    ) async throws -> (failure: ProcessResult?, pageCount: Int?) {
+    ) async throws -> (failure: ProcessResult?, wifi: ScanSnapWiFiAcquisitionResult?) {
         let environment = configuration.environment
         switch nonEmpty(environment["SCAN_BACKEND"]) ?? "wifi" {
         case "sane":
@@ -377,7 +380,7 @@ public actor NativeScanPipeline: NativeScanExecuting {
                 environment: environment,
                 workingDirectory: workDirectory
             ))
-            return imageResult.succeeded ? (nil, pages.count) : (imageResult, nil)
+            return imageResult.succeeded ? (nil, nil) : (imageResult, nil)
 
         case "wifi":
             guard let scannerIP = nonEmpty(environment["SCANNER_IP"]) else {
@@ -432,7 +435,9 @@ public actor NativeScanPipeline: NativeScanExecuting {
                 debug: environment["SCAN_WIFI_DEBUG"] == "true",
                 outputURL: rawPDF,
                 registrationSourcePort: buttonConfiguration.registrationSourcePort,
-                registrationPort: buttonConfiguration.registrationPort
+                registrationPort: buttonConfiguration.registrationPort,
+                pdfCreator: configuration.format == "pdf" && configuration.pageMode == "multi"
+                    ? DocumentProcessingOptions.rawCreator(environment: environment) : nil
             )
             let result: ScanSnapWiFiAcquisitionResult
             if let streamingBatchID, let ocrQueue {
@@ -443,7 +448,7 @@ public actor NativeScanPipeline: NativeScanExecuting {
                 result = try await wifiAcquirer.acquire(request)
             }
             await executor.recordDiagnostic(result.diagnostics)
-            return (nil, result.pageCount)
+            return (nil, result)
 
         case let backend:
             throw NativeScanConfigurationError.message("Unsupported SCAN_BACKEND: \(backend)")
@@ -452,6 +457,7 @@ public actor NativeScanPipeline: NativeScanExecuting {
 
     private func processForMultipagePDF(
         rawPDF: URL,
+        embeddedCreator: String?,
         outputDirectory: URL,
         timestamp: ScanTimestamp,
         configuration: ScanPipelineConfiguration,
@@ -460,13 +466,15 @@ public actor NativeScanPipeline: NativeScanExecuting {
         executor: NativeScanCapturingExecutor,
         publishRawPDF: Bool = true
     ) async throws {
-        try await executeDocumentStep(
-            .setCreatorMetadata,
-            command: SetPDFCreatorRequest(pdfPath: rawPDF.path, creator: options.creator).command,
-            environment: configuration.environment,
-            workingDirectory: workDirectory,
-            executor: executor
-        )
+        if embeddedCreator != options.creator {
+            try await executeDocumentStep(
+                .setCreatorMetadata,
+                command: SetPDFCreatorRequest(pdfPath: rawPDF.path, creator: options.creator).command,
+                environment: configuration.environment,
+                workingDirectory: workDirectory,
+                executor: executor
+            )
+        }
 
         guard fileSystem.regularFileExists(at: rawPDF) else {
             throw NativeScanMissingOutputError()
@@ -651,8 +659,12 @@ struct DocumentProcessingOptions {
     let keepOriginalBoxes: Bool
     let cropDebug: Bool
 
+    static func rawCreator(environment: [String: String]) -> String {
+        nonEmpty(environment["SCAN_RAW_PDF_CREATOR"]) ?? "ScanSnap"
+    }
+
     init(environment: [String: String]) throws {
-        creator = Self.nonEmpty(environment["SCAN_RAW_PDF_CREATOR"]) ?? "ScanSnap"
+        creator = Self.rawCreator(environment: environment)
         whiteThreshold = try Self.integer(environment, key: "SCAN_BLANK_WHITE_THRESHOLD", default: 230)
         contentRatioThreshold = try Self.double(
             environment,

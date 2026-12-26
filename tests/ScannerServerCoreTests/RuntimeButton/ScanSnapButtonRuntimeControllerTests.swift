@@ -196,6 +196,74 @@ struct ScanSnapButtonRuntimeControllerTests {
         await controller.stop()
     }
 
+    enum Publication: CaseIterable, Sendable {
+        case success, failure, cancelled, missingEmptyStatus
+    }
+
+    @Test("A queued press hands off the retained session only after successful publication",
+          arguments: Publication.allCases)
+    func queuedButtonHandoff(publication: Publication) async throws {
+        let directory = try runtimeButtonTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let environment = ["SCAN_BACKEND": "wifi", "SCAN_OUTPUT_DIR": directory.path]
+        let executor = FakeProcessExecutor(stubs: [
+            .suspended(ProcessResult(exitStatus: publication == .failure ? 1 : 0)),
+            .suspended(ProcessResult(exitStatus: 0)),
+        ])
+        let jobs = ScanJobActor(nativeScanner: ProcessBackedTestScanner(executor))
+        let sessions = ScanSnapAcquisitionSessionCoordinator()
+        let clock = ButtonFakeClock(1_000)
+        let armer = ButtonFakeArmer()
+        let lifecycle = ScanSnapButtonLifecycleActor(
+            udpTransportFactory: ButtonFakeUDPFactory(),
+            scannerProvider: ButtonFakeScannerProvider(),
+            modeProvider: ButtonFakeModeProvider(),
+            scanDispatcher: ScanJobButtonScanDispatcher(
+                scanJobs: jobs, scannerStore: ScannerConfigStore(environment: environment),
+                environment: environment
+            ),
+            reachability: ButtonFakeReachability([true, true]), armer: armer, clock: clock
+        )
+        let controller = ScanSnapButtonRuntimeController(
+            isEligible: true, lifecycle: lifecycle, scanJobs: jobs, acquisitionSessions: sessions,
+            startupAdvertisementListener: ScanSnapStartupAdvertisementListener(udpTransportFactory: ButtonFakeUDPFactory())
+        )
+        try #require(try await controller.start())
+        try #require(await runtimeButtonEventually { await controller.state().isArmed })
+        try #require(await lifecycle.processNotice(buttonNotice()) == .scanStarted(modeID: "button-default"))
+        try #require(await runtimeButtonEventually { await executor.requests().count == 1 })
+        #expect(await sessions.consumeForAcquisition() == .reuseArmed)
+        await clock.set(8_000)
+        let next = buttonNotice(port: 49_995)
+        #expect(await lifecycle.processNotice(next) == .scanQueued)
+        #expect(await lifecycle.processNotice(next) == .ignored(.debounce))
+        if publication != .missingEmptyStatus {
+            await sessions.feederDidEmpty()
+        }
+        #expect(await executor.requests().count == 1)
+
+        await clock.set(10_000)
+        if publication == .cancelled {
+            await jobs.cancel()
+            #expect(await jobs.state.status == "cancelled")
+        } else {
+            await executor.resumeNextSuspendedExecution()
+        }
+        if publication == .success {
+            try #require(await runtimeButtonEventually { await executor.requests().count == 2 })
+            #expect(await sessions.consumeForAcquisition() == .reuseArmed)
+            #expect(await executor.requests().last?.environment?["SCAN_TRIGGER"] == "button")
+            #expect(await armer.releaseCalls.count == 2)
+            #expect(await lifecycle.processNotice(buttonNotice()) == .ignored(.debounce))
+            await executor.resumeNextSuspendedExecution()
+        }
+        try #require(await runtimeButtonEventually { await controller.state().isArmed })
+        #expect(await armer.calls.count == 1)
+        #expect(await armer.recoveryCalls.count == (publication == .failure || publication == .cancelled ? 1 : 0))
+        #expect(await executor.requests().count == (publication == .success ? 2 : 1))
+        await controller.stop()
+    }
+
     @Test("A button notice during failed-scan recovery reuses the scanner-owned session")
     func buttonNoticeCancelsRecoveryAndReusesSession() async throws {
         let directory = try runtimeButtonTemporaryDirectory()

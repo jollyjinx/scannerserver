@@ -46,7 +46,9 @@ public actor ScanSnapButtonRuntimeController: ScanSnapButtonRuntimeControlling {
                 )
                 await acquisitionSessions.prepareForAcquisition(
                     reusingArmedSession: reusesArmedSession
-                )
+                ) { [weak lifecycle] in
+                    await lifecycle?.feederDidEmpty()
+                }
             case .finished(let succeeded):
                 if !succeeded {
                     JLog.warning("Scan failed; recovering ScanSnap button session")
@@ -143,6 +145,7 @@ public enum ScanSnapButtonRuntimeFactory {
             armer: armer,
             heartbeat: heartbeat,
             reachabilityState: reachabilityState,
+            webUpdates: scanJobs.webUpdates,
             clock: clock,
             sleeper: sleeper
         )

@@ -16,6 +16,7 @@ enum ScanSnapProtocolStep: Equatable, Sendable {
     case receiveUDP(String, timeout: UInt64)
     case closeUDP(String)
     case sleep(UInt64)
+    case feederEmpty
 }
 
 actor ScanSnapProtocolScript {

@@ -14,6 +14,7 @@ public enum ScanSnapButtonNoticeIgnoreReason: Sendable, Hashable {
 
 public enum ScanSnapButtonNoticeResult: Sendable, Hashable {
     case ignored(ScanSnapButtonNoticeIgnoreReason)
+    case scanQueued
     case scanStarted(modeID: String)
 }
 
@@ -34,6 +35,12 @@ public struct ScanSnapButtonLifecycleState: Sendable, Hashable {
 }
 
 public actor ScanSnapButtonLifecycleActor {
+    private struct RetainedScan {
+        var feederEmpty = false
+        var queuedSource: ScanSnapSocketAddress?
+        var ignoredNotice: (source: ScanSnapSocketAddress, time: UInt64)?
+    }
+
     private let configuration: ScanSnapButtonConfiguration
     private let udpTransportFactory: any ScanSnapUDPTransportFactory
     private let scannerProvider: any ScanSnapButtonScannerConfigurationProviding
@@ -43,6 +50,7 @@ public actor ScanSnapButtonLifecycleActor {
     private let armer: any ScanSnapButtonArming
     private let heartbeat: any ScanSnapButtonHeartbeatControlling
     private let reachabilityState: ScanSnapReachabilityState?
+    private let webUpdates: WebUpdateNotifier?
     private let clock: any ScanSnapButtonClock
     private let sleeper: any ScanSnapSleeper
 
@@ -62,10 +70,12 @@ public actor ScanSnapButtonLifecycleActor {
     private var isArmed = false
     private var isArming = false
     private var isOnline = false
-    private var buttonScanInFlight = false
+    private var buttonScanSource: ScanSnapSocketAddress?
+    private var buttonScanInFlight: Bool { buttonScanSource != nil }
     private var rearmRequested = false
     private var recoveryArmRequested = false
-    private var scanUsesRetainedSession = false
+    private var retainedScan: RetainedScan?
+    package var hasQueuedPress: Bool { retainedScan?.queuedSource != nil }
     private var nextArmAtMilliseconds: UInt64?
     private var nextReachabilityAtMilliseconds: UInt64 = 0
     private var lastButtonStartedAtMilliseconds: UInt64?
@@ -84,6 +94,7 @@ public actor ScanSnapButtonLifecycleActor {
         armer: any ScanSnapButtonArming = ScanSnapButtonSessionArmer(),
         heartbeat: any ScanSnapButtonHeartbeatControlling = NoopScanSnapButtonHeartbeat(),
         reachabilityState: ScanSnapReachabilityState? = nil,
+        webUpdates: WebUpdateNotifier? = nil,
         clock: any ScanSnapButtonClock = SystemScanSnapButtonClock(),
         sleeper: any ScanSnapSleeper = TaskScanSnapSleeper()
     ) {
@@ -96,6 +107,7 @@ public actor ScanSnapButtonLifecycleActor {
         self.armer = armer
         self.heartbeat = heartbeat
         self.reachabilityState = reachabilityState
+        self.webUpdates = webUpdates
         self.clock = clock
         self.sleeper = sleeper
     }
@@ -184,10 +196,10 @@ public actor ScanSnapButtonLifecycleActor {
         isArming = false
         isArmed = false
         await setOnline(false)
-        buttonScanInFlight = false
+        buttonScanSource = nil
         rearmRequested = false
         recoveryArmRequested = false
-        scanUsesRetainedSession = false
+        retainedScan = nil
         nextArmAtMilliseconds = nil
         lastScannerConfiguration = nil
         listener?.cancel()
@@ -233,16 +245,22 @@ public actor ScanSnapButtonLifecycleActor {
             return .ignored(.disabled)
         }
 
+        // Decide before suspending for a settings lookup. A job can finish
+        // while that lookup is in progress. Recheck the scanner at dispatch.
         let scanner: ScanSnapButtonScannerConfiguration
-        do {
-            guard let configuredScanner = try await scannerProvider.currentButtonScannerConfiguration() else {
-                return .ignored(.scannerNotConfigured)
+        if retainedScan != nil, let active = lastScannerConfiguration {
+            scanner = active
+        } else {
+            do {
+                guard let configuredScanner = try await scannerProvider.currentButtonScannerConfiguration() else {
+                    return .ignored(.scannerNotConfigured)
+                }
+                scanner = configuredScanner
+            } catch {
+                return .ignored(.dependencyFailure)
             }
-            scanner = configuredScanner
-        } catch {
-            return .ignored(.dependencyFailure)
+            guard isCurrentLifecycle(lifecycleGeneration) else { return .ignored(.disabled) }
         }
-        guard isCurrentLifecycle(lifecycleGeneration) else { return .ignored(.disabled) }
 
         guard datagram.remoteAddress.host == scanner.scannerIPAddress else {
             return .ignored(.unexpectedSource)
@@ -264,9 +282,39 @@ public actor ScanSnapButtonLifecycleActor {
         ) {
             return .ignored(.cooldown)
         }
-        if buttonScanInFlight {
-            return .ignored(.scanRunning)
+        let source = datagram.remoteAddress
+        if let scan = retainedScan {
+            guard scan.queuedSource == nil else { return .ignored(.debounce) }
+            // The iX500 can finish feeding several seconds before the last JPEG
+            // arrives. Each new press uses a fresh UDP port for its whole burst.
+            if !scan.feederEmpty {
+                guard let buttonScanSource, source != buttonScanSource else {
+                    retainedScan?.ignoredNotice = (source, now)
+                    return .ignored(.scanRunning)
+                }
+            } else if let ignored = scan.ignoredNotice, ignored.source == source,
+                      isWithin(configuration.debounceMilliseconds, of: ignored.time, at: now) {
+                return .ignored(.debounce)
+            }
+            retainedScan?.queuedSource = source
+            if scan.feederEmpty {
+                JLog.notice("Queued scanner button press while finishing the previous document")
+            } else {
+                JLog.notice("Queued scanner button press during image transfer")
+            }
+            await webUpdates?.notify()
+            return .scanQueued
         }
+        return await startButtonScan(source: source, now: now, lifecycleGeneration: lifecycleGeneration)
+    }
+
+    private func startButtonScan(
+        source: ScanSnapSocketAddress,
+        now: UInt64,
+        lifecycleGeneration: UInt64
+    ) async -> ScanSnapButtonNoticeResult {
+        let configurationGeneration = scannerConfigurationGeneration
+        guard !buttonScanInFlight else { return .ignored(.scanRunning) }
         let scanIsRunning = await scanDispatcher.isScanRunning()
         guard isCurrentLifecycle(lifecycleGeneration) else { return .ignored(.disabled) }
         if scanIsRunning {
@@ -279,21 +327,25 @@ public actor ScanSnapButtonLifecycleActor {
         } catch {
             return .ignored(.dependencyFailure)
         }
-        guard isCurrentLifecycle(lifecycleGeneration) else { return .ignored(.disabled) }
-
-        lastButtonStartedAtMilliseconds = now
-        buttonScanInFlight = true
+        guard isCurrentLifecycle(lifecycleGeneration), !Task.isCancelled,
+              configurationGeneration == scannerConfigurationGeneration
+        else { return .ignored(.disabled) }
+        guard !buttonScanInFlight, retainedScan == nil else { return .ignored(.scanRunning) }
+        buttonScanSource = source
         let scanStarted = await scanDispatcher.startButtonScan(mode: mode)
         guard isCurrentLifecycle(lifecycleGeneration) else { return .ignored(.disabled) }
         guard scanStarted else {
-            buttonScanInFlight = false
+            buttonScanSource = nil
             return .ignored(.scanStartRejected)
         }
 
-        isArmed = false
-        nextArmAtMilliseconds = nil
-        cancelArming()
-        JLog.notice("Started scan from scanner button notice from \(datagram.remoteAddress.host)")
+        lastButtonStartedAtMilliseconds = now
+        if buttonScanInFlight {
+            isArmed = false
+            nextArmAtMilliseconds = nil
+            cancelArming()
+        }
+        JLog.notice("Started scan from scanner button notice from \(source.host)")
         return .scanStarted(modeID: mode.id)
     }
 
@@ -374,11 +426,19 @@ public actor ScanSnapButtonLifecycleActor {
         }
     }
 
+    package func feederDidEmpty() {
+        retainedScan?.feederEmpty = true
+        if hasQueuedPress {
+            JLog.notice("ScanSnap image transfer complete with a button press queued")
+        }
+    }
+
     public func scanDidFinish(succeeded: Bool = true) async {
         let lifecycleGeneration = lifecycleGeneration
         let now = await clock.nowMilliseconds()
         guard isCurrentLifecycle(lifecycleGeneration) else { return }
-        let resumedRetainedSession = scanDidFinish(succeeded: succeeded, atMilliseconds: now)
+        let resumedRetainedSession = await scanDidFinish(succeeded: succeeded, atMilliseconds: now)
+        guard isCurrentLifecycle(lifecycleGeneration) else { return }
         if resumedRetainedSession, let scanner = lastScannerConfiguration {
             await heartbeat.start(scanner: scanner, configuration: configuration)
             JLog.notice("ScanSnap button client resumed after scan")
@@ -387,23 +447,24 @@ public actor ScanSnapButtonLifecycleActor {
     }
 
     @discardableResult
-    public func scanDidFinish(succeeded: Bool = true, atMilliseconds now: UInt64) -> Bool {
+    public func scanDidFinish(succeeded: Bool = true, atMilliseconds now: UInt64) async -> Bool {
         guard acceptsLifecycleOperations else { return false }
-        buttonScanInFlight = false
+        buttonScanSource = nil
         lastScanCompletedAtMilliseconds = now
 
-        let shouldResumeRetainedSession = succeeded
-            && scanUsesRetainedSession
-            && lastScannerConfiguration != nil
-        scanUsesRetainedSession = false
-        if shouldResumeRetainedSession {
+        let finishedScan = retainedScan
+        retainedScan = nil
+        if succeeded, let finishedScan, let scanner = lastScannerConfiguration {
             isArmed = true
             rearmRequested = false
             recoveryArmRequested = false
             nextArmAtMilliseconds = nextSafetyArm(after: now)
             nextReachabilityAtMilliseconds = adding(configuration.healthCheckIntervalMilliseconds, to: now)
             lastReachableAtMilliseconds = now
-            return true
+            if let source = finishedScan.queuedSource, finishedScan.feederEmpty, !Task.isCancelled {
+                await dispatchQueuedScan(source: source, scanner: scanner, now: now)
+            }
+            return isArmed
         }
 
         isArmed = false
@@ -411,6 +472,29 @@ public actor ScanSnapButtonLifecycleActor {
         rearmRequested = true
         recoveryArmRequested = recoveryArmRequested || !succeeded
         return false
+    }
+
+    private func dispatchQueuedScan(
+        source: ScanSnapSocketAddress,
+        scanner: ScanSnapButtonScannerConfiguration,
+        now: UInt64
+    ) async {
+        // The slot has already been consumed. Only this validated press bypasses
+        // the cooldown that just began. A new job or scanner invalidates it.
+        let generation = lifecycleGeneration
+        let configurationGeneration = scannerConfigurationGeneration
+        do {
+            guard try await scannerProvider.currentButtonScannerConfiguration() == scanner,
+                  isCurrentLifecycle(generation), configurationGeneration == scannerConfigurationGeneration,
+                  isArmed else { return }
+        } catch {
+            JLog.warning("Could not verify scanner for queued button press: \(error)")
+            return
+        }
+        let result = await startButtonScan(source: source, now: now, lifecycleGeneration: generation)
+        if case .ignored(let reason) = result {
+            JLog.warning("Could not start queued scanner button scan: \(reason)")
+        }
     }
 
     @discardableResult
@@ -424,7 +508,7 @@ public actor ScanSnapButtonLifecycleActor {
         if buttonNoticeConfirmsSession, !isArmed, reusesRetainedSession {
             JLog.notice("Scanner button notice reclaimed the session during recovery")
         }
-        scanUsesRetainedSession = reusesRetainedSession
+        retainedScan = reusesRetainedSession ? RetainedScan() : nil
         isArmed = false
         nextArmAtMilliseconds = nil
         let cancelledArming = cancelArming()
@@ -470,7 +554,7 @@ public actor ScanSnapButtonLifecycleActor {
             return
         }
         JLog.notice("ScanSnap startup advertisement received from \(advertisement.scannerIPAddress)")
-        requestRearm()
+        await requestRearm()
         await runMaintenance(atMilliseconds: now, lifecycleGeneration: lifecycleGeneration)
     }
 
@@ -487,11 +571,14 @@ public actor ScanSnapButtonLifecycleActor {
         await arming?.value
     }
 
-    public func requestRearm() {
+    public func requestRearm() async {
         guard acceptsLifecycleOperations else { return }
+        let discardedPress = hasQueuedPress
+        retainedScan = nil
         rearmRequested = true
         isArmed = false
         nextArmAtMilliseconds = nil
+        if discardedPress { await webUpdates?.notify() }
     }
 
     public var state: ScanSnapButtonLifecycleState {
@@ -797,7 +884,7 @@ public actor ScanSnapButtonLifecycleActor {
         scannerConfigurationGeneration &+= 1
         cancelArming()
         lastScannerConfiguration = nil
-        scanUsesRetainedSession = false
+        retainedScan = nil
         await setOnline(false)
         isArmed = false
         nextArmAtMilliseconds = nil
@@ -808,7 +895,7 @@ public actor ScanSnapButtonLifecycleActor {
         scannerConfigurationGeneration &+= 1
         cancelArming()
         lastScannerConfiguration = nil
-        scanUsesRetainedSession = false
+        retainedScan = nil
         await setOnline(false)
         isArmed = false
         nextArmAtMilliseconds = nil

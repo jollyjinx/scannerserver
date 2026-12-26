@@ -1483,6 +1483,9 @@ private func indexResponse(
     if wifiBackend {
         await dependencies.scannerSetup.ensureDiscoveryStarted()
     }
+    // Subscribe from before the snapshot so a press or handoff during rendering
+    // will always cause another refresh.
+    let webRevision = await dependencies.webUpdates.currentRevision
     let settings = try await dependencies.settingsStore.load()
     let job = await dependencies.scanJobs.state
     let ocr = await dependencies.ocrQueue.state
@@ -1494,7 +1497,7 @@ private func indexResponse(
     let scannerIsReachable = await dependencies.scannerReachability.isReachable
     let localTime = ScannerServerLocalTime(environment: dependencies.environment)
     let query = queryValues(request.uri.query)
-    let webRevision = await dependencies.webUpdates.currentRevision
+    let hasQueuedPress = await dependencies.buttonConfigurationChanges?.hasQueuedPress ?? false
     let groups = await dependencies.documentCollection.groups(timeZone: localTime.timeZone)
     let content = renderIndexContent(
         page: page,
@@ -1504,6 +1507,7 @@ private func indexResponse(
         blankPageMessageCode: query["blank_pages"],
         setup: setup,
         scannerIsReachable: scannerIsReachable,
+        hasQueuedPress: hasQueuedPress,
         wifiBackend: wifiBackend,
         job: job,
         ocr: ocr,
@@ -1533,6 +1537,7 @@ private func renderIndexContent(
     blankPageMessageCode: String?,
     setup: ScannerSetupState,
     scannerIsReachable: Bool,
+    hasQueuedPress: Bool,
     wifiBackend: Bool,
     job: ScanJobState,
     ocr: OCRQueueState,
@@ -1566,6 +1571,9 @@ private func renderIndexContent(
     switch page {
     case .scan:
         if !wifiBackend || setup.configured {
+            if hasQueuedPress {
+                html += #"<p class="notice" role="status">Next scan queued. Leave the pages in the feeder. No need to press again.</p>"#
+            }
             html += renderScan(settings: settings, job: job, wifiBackend: wifiBackend)
             html += renderStatus(job: job, ocr: ocr, localTime: localTime)
         } else {

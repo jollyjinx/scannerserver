@@ -12,6 +12,7 @@ public struct ScanSnapWiFiAcquisitionRequest: Sendable, Hashable {
     public let outputURL: URL
     public let registrationSourcePort: UInt16
     public let registrationPort: UInt16
+    public let pdfCreator: String?
 
     public init(
         scannerIPAddress: String,
@@ -24,7 +25,8 @@ public struct ScanSnapWiFiAcquisitionRequest: Sendable, Hashable {
         debug: Bool,
         outputURL: URL,
         registrationSourcePort: UInt16 = ScanSnapPacketBuilder.registrationSourcePort,
-        registrationPort: UInt16 = ScanSnapPacketBuilder.registrationPort
+        registrationPort: UInt16 = ScanSnapPacketBuilder.registrationPort,
+        pdfCreator: String? = nil
     ) {
         self.scannerIPAddress = scannerIPAddress
         self.identity = identity
@@ -37,16 +39,19 @@ public struct ScanSnapWiFiAcquisitionRequest: Sendable, Hashable {
         self.outputURL = outputURL
         self.registrationSourcePort = registrationSourcePort
         self.registrationPort = registrationPort
+        self.pdfCreator = pdfCreator
     }
 }
 
 public struct ScanSnapWiFiAcquisitionResult: Sendable, Hashable {
     public let pageCount: Int
     public let diagnostics: String
+    public let embeddedPDFCreator: String?
 
-    public init(pageCount: Int, diagnostics: String = "") {
+    public init(pageCount: Int, diagnostics: String = "", embeddedPDFCreator: String? = nil) {
         self.pageCount = pageCount
         self.diagnostics = diagnostics
+        self.embeddedPDFCreator = embeddedPDFCreator
     }
 }
 

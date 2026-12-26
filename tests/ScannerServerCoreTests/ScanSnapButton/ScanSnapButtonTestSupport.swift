@@ -549,12 +549,12 @@ func buttonMode(id: String = "button-default") -> ScanMode {
     ScanMode(id: id, name: "Button Default", settings: .standard)
 }
 
-func buttonNotice(source: String = "192.168.1.44", bytes: [UInt8]? = nil) -> ScanSnapDatagram {
+func buttonNotice(source: String = "192.168.1.44", port: UInt16 = 52_217, bytes: [UInt8]? = nil) -> ScanSnapDatagram {
     var notice = [UInt8](repeating: 0, count: 12)
     notice.replaceSubrange(4..<8, with: Array("VENS".utf8))
     return ScanSnapDatagram(
         bytes: bytes ?? notice,
-        remoteAddress: ScanSnapSocketAddress(host: source, port: 52_217)
+        remoteAddress: ScanSnapSocketAddress(host: source, port: port)
     )
 }
 

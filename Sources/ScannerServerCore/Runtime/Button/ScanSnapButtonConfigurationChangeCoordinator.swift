@@ -3,6 +3,10 @@ public actor ScanSnapButtonConfigurationChangeCoordinator: ScanSnapSetupConfigur
 
     public init() {}
 
+    package var hasQueuedPress: Bool {
+        get async { await lifecycle?.hasQueuedPress ?? false }
+    }
+
     public func attach(lifecycle: ScanSnapButtonLifecycleActor) {
         self.lifecycle = lifecycle
     }
