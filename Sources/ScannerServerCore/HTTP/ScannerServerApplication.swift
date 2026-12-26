@@ -2074,7 +2074,7 @@ private func renderScannerDevices(_ devices: [ScannerSetupDevice]) -> String {
 private func renderBlankPageSettings(_ settings: BlankPageSettings) -> String {
     var html = "<section class=\"blank-page-settings\"><div class=\"section-heading\"><div>"
     html += "<p class=\"eyebrow\">Document processing</p><h2>Blank-page detection</h2>"
-    html += "<p class=\"muted\">These thresholds are shared by every preset. Each preset separately controls whether blank-page removal is enabled.</p>"
+    html += "<p class=\"muted\">These thresholds are shared by every preset. Each preset can turn blank removal on or off. The defaults also detect pale, uneven paper. Changing any value disables that extra check. Visible strokes and readable text protect sparse pages.</p>"
     html += "</div></div><form method=\"post\" action=\"/presets/blank-pages\">"
     html += "<div class=\"settings-grid settings-grid-three\">"
     html += numberInput(
@@ -2093,7 +2093,7 @@ private func renderBlankPageSettings(_ settings: BlankPageSettings) -> String {
         minimum: "0",
         maximum: "1",
         step: "0.0001",
-        help: "Maximum fraction of non-white pixels allowed on a blank page (0–1)."
+        help: "Fraction of non-white samples below which the page may be blank (0–1)."
     )
     html += numberInput(
         name: "SCAN_BLANK_MEAN_THRESHOLD",
@@ -2102,7 +2102,7 @@ private func renderBlankPageSettings(_ settings: BlankPageSettings) -> String {
         minimum: "0",
         maximum: "255",
         step: "0.1",
-        help: "Minimum average grayscale brightness required for a blank page (0–255)."
+        help: "Minimum mean brightness for the sample check (0–255)."
     )
     html += "</div><div class=\"button-row\"><button>Save blank-page thresholds</button></div>"
     html += "</form></section>"

@@ -6,6 +6,7 @@ struct NativePDFImagesListRow: Equatable, Sendable {
     let type: String
     let width: Int
     let height: Int
+    let dpi: Int
     let objectReference: String
 }
 
@@ -50,6 +51,7 @@ struct NativePDFImagesList {
                 type: String(fields[2]),
                 width: width,
                 height: height,
+                dpi: Int(fields[12]) ?? 300,
                 objectReference: "\(object) \(generation) R"
             ))
         }

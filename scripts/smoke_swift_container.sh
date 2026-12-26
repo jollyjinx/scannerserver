@@ -157,7 +157,7 @@ fi
 '
 "${runtime}" exec "${container_name}" sh -c '
   set -eu
-  for command in scannerserver img2pdf ocrmypdf nice qpdf pdfimages pdfinfo vips exiftool; do
+  for command in scannerserver img2pdf ocrmypdf nice qpdf pdfimages pdftotext pdfinfo vips exiftool; do
     command -v "$command" >/dev/null
   done
   test "$(ocrmypdf --version 2>&1)" = "$OCRMYPDF_VERSION"

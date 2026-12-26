@@ -57,6 +57,11 @@ struct OCRWorkerJobStoreTests {
             ocrLanguages: ["eng"]
         ) == nil)
         #expect(try await store.leaseNext(
+            workerID: "legacy-blank",
+            ocrLanguages: ["eng"],
+            capabilities: ["remove-blank-pdf-pages-v1"]
+        ) == nil)
+        #expect(try await store.leaseNext(
             workerID: "ocr-and-blank",
             ocrLanguages: ["eng"],
             capabilities: [OCRWorkerCapability.removeBlankPDFPages]

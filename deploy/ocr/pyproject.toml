@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scannerserver-orientation"
+version = "1.0"
+requires-python = ">=3.11"
+
+[project.entry-points.ocrmypdf]
+scannerserver_orientation = "scannerserver_orientation"
+
+[tool.setuptools]
+py-modules = ["scannerserver_orientation"]

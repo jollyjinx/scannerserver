@@ -8,6 +8,7 @@ private enum NativePageProcessingFailure: Error {
 private struct NativeExtractedPageImage: Sendable {
     let url: URL
     let dimensions: NativeDocumentImageDimensions
+    let dpi: Int
 }
 
 private struct NativeBlankPageInspection: Sendable {
@@ -67,33 +68,24 @@ extension NativeDocumentToolExecutor {
                     pdfPath: options.pdfPath,
                     allowedReferences: allowedReferences[index],
                     prefix: "blank-page-\(paddedPageNumber(page))",
+                    requireSingleImage: true,
                     stagingDirectory: stagingDirectory,
                     request: request
                 )
                 guard let image = extraction.image else {
                     return NativeBlankPageInspection(
-                        decision: NativeBlankPageDecision(isBlank: false, detail: "no image"),
+                        decision: NativeBlankPageDecision(isBlank: false, detail: "no single page image"),
                         diagnostics: extraction.diagnostics
                     )
                 }
 
-                let statistics = try await blankStatistics(
-                    image: image,
-                    page: page,
-                    whiteThreshold: options.whiteThreshold,
-                    stagingDirectory: stagingDirectory,
-                    request: request
+                let inspection = try await inspectBlankPage(
+                    image: image, page: page, options: options,
+                    stagingDirectory: stagingDirectory, request: request
                 )
                 return NativeBlankPageInspection(
-                    decision: NativeBlankPageDecision.evaluate(
-                        nonwhiteRatio: statistics.nonwhiteRatio,
-                        mean: statistics.mean,
-                        options: options
-                    ),
-                    diagnostics: joinedDiagnostics(
-                        extraction.diagnostics,
-                        statistics.diagnostics
-                    )
+                    decision: inspection.decision,
+                    diagnostics: joinedDiagnostics(extraction.diagnostics, inspection.diagnostics)
                 )
             }
             let decisions = inspections.map(\.decision)
@@ -342,6 +334,7 @@ extension NativeDocumentToolExecutor {
         pdfPath: String,
         allowedReferences: Set<String>,
         prefix: String,
+        requireSingleImage: Bool = false,
         stagingDirectory: URL,
         request: ProcessRequest
     ) async throws -> (image: NativeExtractedPageImage?, diagnostics: String) {
@@ -369,7 +362,9 @@ extension NativeDocumentToolExecutor {
                 && $0.type == "image"
                 && allowedReferences.contains($0.objectReference)
         }
-        guard !candidates.isEmpty else {
+        // A single extracted background cannot represent a composite PDF page.
+        // Cropping can still use the largest image. Removal requires one image.
+        guard !candidates.isEmpty, !requireSingleImage || list.rows.count == 1 else {
             return (nil, listResult.standardError)
         }
 
@@ -396,6 +391,7 @@ extension NativeDocumentToolExecutor {
             )
         }
         guard let largest = try largestPNG(in: files),
+              let imageIndex = files.firstIndex(of: largest),
               let dimensions = try fileSystem.pngDimensions(at: largest)
         else {
             throw NativePageProcessingFailure.diagnostic(
@@ -403,18 +399,21 @@ extension NativeDocumentToolExecutor {
             )
         }
         return (
-            NativeExtractedPageImage(url: largest, dimensions: dimensions),
+            NativeExtractedPageImage(
+                url: largest, dimensions: dimensions,
+                dpi: candidates[imageIndex].dpi
+            ),
             joinedDiagnostics(listResult.standardError, extractionResult.standardError)
         )
     }
 
-    private func blankStatistics(
+    private func inspectBlankPage(
         image: NativeExtractedPageImage,
         page: Int,
-        whiteThreshold: Int,
+        options: NativeRemoveBlankPagesOptions,
         stagingDirectory: URL,
         request: ProcessRequest
-    ) async throws -> (nonwhiteRatio: Double, mean: Double, diagnostics: String) {
+    ) async throws -> NativeBlankPageInspection {
         let name = "blank-analysis-\(paddedPageNumber(page))"
         let grayscale = stagingDirectory.appendingPathComponent("\(name)-gray.v")
         let rawGrayscale = stagingDirectory.appendingPathComponent("\(name)-gray.raw")
@@ -428,18 +427,41 @@ extension NativeDocumentToolExecutor {
             arguments: ["rawsave", grayscale.path, rawGrayscale.path],
             request: request
         ).standardError)
-        let analysis = try blankPixelAnalysis(
+        var decision = try blankPageDecision(
             grayscale: fileSystem.readMappedData(at: rawGrayscale),
             width: Int(image.dimensions.width),
             height: Int(image.dimensions.height),
-            whiteThreshold: whiteThreshold
+            dpi: image.dpi, options: options
         )
-
-        return (
-            analysis.nonwhiteRatio,
-            analysis.mean,
-            diagnostics
-        )
+        if decision.isBlank {
+            // Text can only veto removal. Never include the page text in diagnostics.
+            try Task.checkCancellation()
+            let text: ProcessResult
+            do {
+                text = try await executor.execute(nativeRequest(
+                    executable: "pdftotext",
+                    arguments: [
+                        "-f", String(page), "-l", String(page), "-nopgbrk",
+                        "-enc", "UTF-8", options.pdfPath, "-",
+                    ],
+                    inheriting: request
+                ))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                return NativeBlankPageInspection(
+                    decision: NativeBlankPageDecision(isBlank: false, detail: decision.detail + " unverified text"),
+                    diagnostics: diagnostics
+                )
+            }
+            try Task.checkCancellation()
+            if !text.succeeded || text.standardOutput.contains(where: { $0.isLetter || $0.isNumber }) {
+                let reason = text.succeeded ? "text" : "unverified text"
+                decision = NativeBlankPageDecision(isBlank: false, detail: decision.detail + " " + reason)
+            }
+        }
+        return NativeBlankPageInspection(decision: decision, diagnostics: diagnostics)
     }
 
     func blankPixelAnalysis(
@@ -477,17 +499,20 @@ extension NativeDocumentToolExecutor {
             let bytes = rawBytes.bindMemory(to: UInt8.self)
             var samples = 0
             var nonwhite = 0
+            var dark = 0
             var sum: Int64 = 0
             for y in stride(from: yRange.lowerBound, to: yRange.upperBound, by: yStride) {
                 for x in stride(from: xRange.lowerBound, to: xRange.upperBound, by: xStride) {
                     let value = Int(bytes[y * width + x])
                     samples += 1
                     sum += Int64(value)
+                    if value < 198 { dark += 1 }
                     if value < whiteThreshold { nonwhite += 1 }
                 }
             }
             return NativeBlankPixelAnalysis(
                 nonwhiteRatio: Double(nonwhite) / Double(samples),
+                darkRatio: Double(dark) / Double(samples),
                 mean: Double(sum) / Double(samples)
             )
         }

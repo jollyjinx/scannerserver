@@ -9,8 +9,8 @@ status: current
 # Current Architecture
 
 `scannerserver` is already a production Swift 6.3 Linux service. The former project-owned Python
-server and helper scripts are gone. Python remains in the container only as a transitive runtime for
-OCRmyPDF, which is an intentional external-tool dependency.
+server and helper scripts are gone. OCRmyPDF runs in an isolated Python environment and
+loads a small [orientation plugin](../deploy/ocr/scannerserver_orientation.py) in its own process.
 
 This document is normative for current implementation work.
 
@@ -231,16 +231,31 @@ persisted stores, reachability, and physical-button session state.
 ## External Tool Boundary
 
 The always-running service, complete ScanSnap Wi-Fi protocol, JPEG acquisition, PDF assembly,
-orchestration, settings, and document-processing decisions are Swift. SANE, Tesseract/OCRmyPDF,
+orchestration, settings, crop and blank-page decisions are Swift. SANE, Tesseract/OCRmyPDF,
 qpdf, Poppler, libvips, ExifTool, and `img2pdf` remain external tools because they preserve
 established optional-backend, OCR, and document-processing behavior. Replacing one is a separate
 compatibility project.
 
 The runtime image installs Ubuntu's OCRmyPDF package to retain its native program dependencies,
-then overlays pinned OCRmyPDF `17.8.1` in the isolated `/opt/ocrmypdf` Python environment. The
+then overlays pinned OCRmyPDF `17.16.0` in the isolated `/opt/ocrmypdf` Python environment. The
 image `PATH` and `/usr/local/bin/ocrmypdf` select that environment instead of Ubuntu Noble's older
 Python package. `OCRMYPDF_VERSION` records the build-time pin, and the container smoke test requires
 the selected executable to report the same version.
+
+The image registers the orientation hook through OCRmyPDF's plugin entry point. It preserves
+Tesseract orientation decisions reaching the lower of 2.0 and the configured threshold. On a
+weak result it finds the extent of foreground in a median-filtered preview and skips tiny or
+nearly full-frame bounds. PP-LCNet can return a replacement at probability 0.85 or higher.
+OCRmyPDF still applies the rotation threshold. The hook loads the verified local model lazily,
+retains the original decision on failure and never edits the input raster. Recheck both engine
+subclasses and the model lookup when updating the OCRmyPDF pin.
+
+[Blank analysis](../Sources/ScannerServerCore/Documents/NativeTools/NativeBlankPageAnalysis.swift)
+combines calibrated grayscale statistics with a Sobel edge pass on candidate images. Connected
+tiles roughly one millimetre across preserve localized strokes, including those near the edges.
+A final page-scoped `pdftotext` check can veto removal. Its output stays out of diagnostics.
+The queue still owns the keep-one rule for independently processed pages. The [operator
+reference](configuration.md#blank-page-removal) describes the thresholds and known limitations.
 
 ## Compatibility Contracts
 
@@ -267,6 +282,7 @@ Choose checks from the changed layer:
 | Documentation only | YAML front matter, local links, and `git diff --check` |
 | Swift source or tests | `swift build` and `swift test` |
 | Container files or packaged tools | `docker build --tag scannerserver:local .` |
+| OCR plugin, engines or blank detection | `./scripts/smoke_recognition.sh scannerserver:local` |
 | Deployment behavior | `CONTAINER_COMMAND=docker ./scripts/smoke_swift_container.sh scannerserver:local` |
 | ScanSnap protocol/session behavior | Unit tests plus the opt-in real-hardware checklist |
 

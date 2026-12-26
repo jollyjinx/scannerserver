@@ -164,6 +164,86 @@ struct NativePageProcessingTests {
         ).isBlank)
     }
 
+    @Test("Faint strokes on gray paper and small marks in the scanner margin survive", arguments: [150, 300, 600])
+    func sparseMarks(dpi: Int) throws {
+        let executor = NativeDocumentToolExecutor(executor: FakeNativeDocumentProcessExecutor(stubs: []))
+        let options = try NativeRemoveBlankPagesOptions(arguments: ["scan.pdf"])
+        let width = dpi * 2, height = dpi * 4
+        for (paper, ink, top) in [(245, 219, dpi), (252, 50, 2), (252, 232, dpi)] {
+            var pixels = Data(repeating: UInt8(paper), count: width * height)
+            for offset in 0..<(dpi / 10) {
+                for stroke in 0..<max(2, dpi / 100) {
+                    pixels[(top + offset) * width + dpi + offset + stroke] = UInt8(ink)
+                }
+            }
+            let decision = try executor.blankPageDecision(
+                grayscale: pixels, width: width, height: height, dpi: dpi, options: options
+            )
+            #expect(!decision.isBlank)
+            #expect(decision.detail.contains("strokes"))
+        }
+    }
+
+    @Test("Pale sheets, gradual lighting, frame, dust and feed streaks can be blank")
+    func blankArtifacts() throws {
+        let executor = NativeDocumentToolExecutor(executor: FakeNativeDocumentProcessExecutor(stubs: []))
+        let width = 512, height = 768
+        let options = try NativeRemoveBlankPagesOptions(arguments: ["scan.pdf"])
+        func blank(_ pixels: Data, _ calibration: NativeRemoveBlankPagesOptions) throws -> Bool {
+            try executor.blankPageDecision(
+                grayscale: pixels, width: width, height: height, dpi: 150, options: calibration
+            ).isBlank
+        }
+
+        var sheet = Data(repeating: 245, count: width * height)
+        #expect(try blank(sheet, options))
+        var custom = options
+        custom.meanThreshold = 249
+        #expect(try !blank(sheet, custom))
+        for y in 0..<height {
+            for x in 0..<width {
+                sheet[y * width + x] = UInt8(222 + x * 30 / width)
+            }
+        }
+        #expect(try blank(sheet, options))
+        sheet = Data(repeating: 252, count: width * height)
+        for y in 0..<height {
+            sheet[y * width + 107] = 80
+            for x in 0..<width where x < 8 || x >= width - 8 || y < 8 || y >= height - 8 {
+                sheet[y * width + x] = 70
+            }
+        }
+        sheet[203 * width + 211] = 0
+        #expect(try blank(sheet, options))
+    }
+
+    @Test("Text or an unsuccessful text check protects a blank-looking image", arguments: [true, false])
+    func blankTextVeto(success: Bool) async throws {
+        let table = """
+        page num type width height color comp bpc enc interp object ID x-ppi y-ppi size ratio
+        1 0 image 100 200 gray 1 8 image no 10 0 300 300 10K 5%
+        """
+        let ok = FakeNativeDocumentProcessExecutor.Stub.result(ProcessResult(exitStatus: 0))
+        let underlying = FakeNativeDocumentProcessExecutor(stubs: [
+            .result(ProcessResult(exitStatus: 0, standardOutput: String(decoding: try pdfJSON(), as: UTF8.self))),
+            .result(ProcessResult(exitStatus: 0, standardOutput: table)),
+            ok, ok, ok,
+            .result(ProcessResult(exitStatus: success ? 0 : 1, standardOutput: success ? "private note" : "")),
+        ])
+        let fileSystem = FakeNativeDocumentFileSystem()
+        let root = "/work/.native-document-tools-test-1"
+        fileSystem.addPNG(root + "/blank-page-0001-000.png", width: 100, height: 200)
+        fileSystem.addData(Data(repeating: 255, count: 20_000), at: root + "/blank-analysis-0001-gray.raw")
+        let executor = NativeDocumentToolExecutor(executor: underlying, fileSystem: fileSystem)
+        let result = try await executor.execute(ProcessRequest(
+            executable: "remove-blank-pages", arguments: ["/work/raw.pdf", "--debug", "--no-keep-one"]
+        ))
+        #expect(result.succeeded)
+        #expect(result.standardOutput.contains("page 1: keep"))
+        #expect(!result.standardOutput.contains("private note"))
+        #expect(await underlying.requests().last?.executable == "pdftotext")
+    }
+
     @Test("Inherited MediaBox and direct image resources are resolved structurally")
     func inheritedPDFObjects() throws {
         let document = try NativePDFJSONDocument(data: pdfJSON())
@@ -210,9 +290,30 @@ struct NativePageProcessingTests {
         """
         let list = try NativePDFImagesList(output: output)
         #expect(list.rows.map(\.objectReference) == ["10 0 R", "12 0 R"])
+        #expect(list.rows.first?.dpi == 72)
         #expect(throws: NativePDFImagesListError.self) {
             _ = try NativePDFImagesList(output: "not a table")
         }
+    }
+
+    @Test("A composite page cannot be discarded based on its background")
+    func compositeImageVeto() async throws {
+        let table = """
+        page num type width height color comp bpc enc interp object ID x-ppi y-ppi size ratio
+        1 0 image 100 200 gray 1 8 image no 10 0 300 300 10K 5%
+        1 1 image 50 50 gray 1 8 image no 11 0 300 300 1K 5%
+        """
+        let underlying = FakeNativeDocumentProcessExecutor(stubs: [
+            .result(ProcessResult(exitStatus: 0, standardOutput: String(decoding: try pdfJSON(), as: UTF8.self))),
+            .result(ProcessResult(exitStatus: 0, standardOutput: table)),
+        ])
+        let executor = NativeDocumentToolExecutor(executor: underlying, fileSystem: FakeNativeDocumentFileSystem())
+        let result = try await executor.execute(ProcessRequest(
+            executable: "remove-blank-pages", arguments: ["/work/raw.pdf", "--debug", "--no-keep-one"]
+        ))
+        #expect(result.succeeded)
+        #expect(result.standardOutput.contains("page 1: keep"))
+        #expect(await underlying.requests().count == 2)
     }
 
     @Test("Cancellation reaches native blank-page inspection and cleans staging")

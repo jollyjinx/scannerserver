@@ -208,9 +208,10 @@ package struct LocalOCRProcessAdapter: OCRExecuting, Sendable {
     }
 
     package func processRequest(for request: OCRExecutionRequest) -> ProcessRequest {
-        ProcessRequest(
+        let engine = OCRRecognitionEngine(environment: request.context.environment ?? [:])
+        return ProcessRequest(
             executable: "ocrmypdf",
-            arguments: OCRmyPDFCommandBuilder.arguments(
+            arguments: engine.arguments + OCRmyPDFCommandBuilder.arguments(
                 options: request.options,
                 inputPath: request.inputURL.path,
                 outputPath: request.outputURL.path

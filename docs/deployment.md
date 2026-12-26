@@ -197,10 +197,17 @@ The host package's `.build` directory is intentionally not mounted because macOS
 used in a Linux image and ARM64/AMD64 build products must remain isolated.
 
 The runtime stage retains Ubuntu Noble's OCRmyPDF package for native dependencies and installs the
-application's pinned OCRmyPDF `17.8.1` into `/opt/ocrmypdf`. The isolated executable takes
+application's pinned OCRmyPDF `17.16.0` into `/opt/ocrmypdf`. The isolated executable takes
 precedence on `PATH`; `OCRMYPDF_VERSION` exposes the selected build version, and the container smoke
 test verifies it. A development build can temporarily test another release with
 `--build-arg OCRMYPDF_VERSION=<version>`, but the checked-in pin remains the supported version.
+
+The build also installs the OCRmyPDF orientation plugin and stages PP-LCNet and the
+German/English PP-OCRv6 detection and recognition models under `/opt/ocrmypdf/models`.
+The default engine remains Tesseract. After building, run
+`./scripts/smoke_recognition.sh scannerserver:local` with the image tag you built. It runs
+the Swift worker without network access under an arbitrary non-root UID, checks rendered
+page directions, text and blank removal, and exercises RapidOCR on a separate invoice.
 
 Run `--help` for the complete interface:
 

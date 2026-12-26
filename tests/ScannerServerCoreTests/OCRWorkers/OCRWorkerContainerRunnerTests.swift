@@ -4,6 +4,26 @@ import Testing
 
 @Suite("OCR worker container runner")
 struct OCRWorkerContainerRunnerTests {
+    @Test("The worker selects its own engine in direct and nested jobs", arguments: [false, true])
+    func engineSelection(direct: Bool) throws {
+        let config = OCRWorkerContainerConfiguration(
+            cpuLimitPerJob: 1, directExecution: direct, engine: .rapidocr, useBuiltinOrientation: true
+        )
+        let request = try config.processRequest(
+            lease: testContainerLease(blankPageConfiguration: OCRWorkerBlankPageConfiguration()),
+            workspace: URL(fileURLWithPath: "/tmp/worker")
+        )
+        let index = try #require(request.arguments.firstIndex(of: "--ocr-engine"))
+        #expect(request.arguments[index + 1] == "rapidocr")
+        if direct {
+            #expect(request.executable == "ocrmypdf")
+            #expect(request.environment?["SCAN_OCR_ORIENTATION"] == "builtin")
+        } else {
+            #expect(request.arguments[index - 1] == "--")
+            #expect(request.arguments.contains("SCAN_OCR_ORIENTATION=builtin"))
+        }
+    }
+
     @Test("Apple container request gives a one-page job one CPU")
     func request() throws {
         let workspace = URL(fileURLWithPath: "/tmp/worker job", isDirectory: true)

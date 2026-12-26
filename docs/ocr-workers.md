@@ -96,6 +96,26 @@ do not need a fixed address or an inbound firewall rule.
   page before the registration loop recovers the session. Individual job failures remain logged and
   reported without terminating other pages or the dispatcher.
 
+## Recognition settings
+
+Each machine chooses its OCR engine independently. The default is Tesseract. Add
+`--ocr-engine rapidocr` to the worker command or set `SCAN_OCR_ENGINE=rapidocr` in its
+environment. The command-line option takes precedence. Set the same variable separately
+on the server if the built-in worker should also use RapidOCR. The job manifest continues
+to carry languages, rotation settings and page operations. If a job falls back to another
+machine, its text layer can differ.
+
+RapidOCR reduces the advertised job limit to fit the smaller of physical RAM and the
+container's memory limit. It reserves 512 MiB and budgets 2 GiB per page, always allowing
+one job. A lower CPU or `--max-concurrent-jobs` limit still applies. For nested containers
+also provide enough memory with `--memory-per-job`. Use the default engine on small hosts.
+See [OCR and page orientation](configuration.md#ocr-and-page-orientation) for model behavior.
+
+Upgrade the worker binary and its processing image together. The server requires
+`remove-blank-pdf-pages-v2` for jobs with blank removal. Older workers can still handle
+jobs without that step. New workers also advertise v1 so they can be upgraded before the
+server. This preserves the existing worker protocol and saved approvals.
+
 ## Run A Worker Container
 
 The production image contains both `scannerserver` and `scannerserver-worker`. Start the worker by
@@ -162,9 +182,8 @@ installation. Its combined output is written to
 `~/Library/Logs/eu.jinx.scannerserver-worker.log`.
 
 Open the **Workers** page on scannerserver and approve the new worker. Worker capacity is derived
-from its detected CPUs: an 11-CPU worker leases up to 11 pages concurrently, and every one-page PDF
-runs with one CPU and OCRmyPDF `--jobs 1`. This keeps every CPU busy across pages instead of assigning
-idle parallel-page capacity to a one-page PDF. The page includes the scannerserver's internal fallback worker,
+from its detected CPUs and engine. An 11-CPU Tesseract worker leases up to 11 pages
+concurrently. Each one-page PDF runs with one CPU and OCRmyPDF `--jobs 1`. The page includes the scannerserver's internal fallback worker,
 highlights processing workers, reports successful page count and average pages per minute, and shows
 waiting, running, and recent terminal work in compact lists with document, page, operations, worker,
 timing, and result details.
@@ -245,7 +264,7 @@ Useful worker overrides:
 ```
 
 `--max-concurrent-jobs` is an optional safety cap for memory- or thermally constrained machines.
-When omitted, it defaults to the detected CPU count. The former `--jobs` spelling remains accepted
+When omitted, the CPU and engine memory limits apply. The former `--jobs` spelling remains accepted
 as a hidden compatibility alias but is deprecated. Whole-document jobs are still valid, but use one
 CPU per document; the optimized ScanSnap Wi-Fi path dispatches one-page jobs.
 
