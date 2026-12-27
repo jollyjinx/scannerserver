@@ -144,7 +144,7 @@ struct NativeCropPDFPagesOptions: Equatable, Sendable {
 struct NativeBlankPageDecision: Equatable, Sendable {
     let isBlank: Bool
     let detail: String
-    var duplexArtifact: DuplexBackArtifact?
+    var isShowThroughCandidate = false
 
     static func evaluate(
         nonwhiteRatio: Double,

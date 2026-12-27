@@ -217,8 +217,8 @@ struct NativePageProcessingTests {
         #expect(try blank(sheet, options))
     }
 
-    @Test("Folded duplex backs require a scanner edge and no other marks", arguments: [false, true])
-    func foldedDuplexBack(withCode: Bool) throws {
+    @Test("Folded backs keep printing in either margin even without OCR")
+    func foldedDuplexBack() throws {
         let executor = NativeDocumentToolExecutor(executor: FakeNativeDocumentProcessExecutor(stubs: []))
         let width = 900, height = 1200
         var pixels = Data(repeating: 246, count: width * height)
@@ -240,16 +240,21 @@ struct NativePageProcessingTests {
         for x in 20..<(width - 20) {
             for y in 1170...1173 { pixels[(y + x / 300) * width + x] = 85 }
         }
-        if withCode {
-            for y in 420..<780 where y % 8 < 6 {
-                for x in 18...25 { pixels[y * width + x] = 90 }
-            }
-        }
-        #expect(try decide().duplexArtifact == (withCode ? .edgeCode : .showThrough))
+        #expect(try decide().isBlank)
         #expect(try !decide([]).isBlank)
         #expect(try !decide(["--duplex-back", "--mean-threshold", "249"]).isBlank)
 
         let unmarked = pixels
+        // A tracking code can be the only printing, entirely outside the sample grid.
+        // Its image alone must veto removal, even when OCR produces no usable text.
+        for left in [18, width - 26] {
+            pixels = unmarked
+            for y in 420..<780 where y % 8 < 6 {
+                for x in left..<(left + 8) { pixels[y * width + x] = 90 }
+            }
+            #expect(try !decide().isBlank)
+        }
+
         // Faint sloping pen stroke over a fold, a straight stroke in the body,
         // and a dark mark entirely in the margin must independently protect it.
         for (x, y, slope, ink) in [(200, 384, 1, 220), (400, 610, 0, 220), (6, 60, 0, 50)] {
@@ -261,31 +266,19 @@ struct NativePageProcessingTests {
         }
     }
 
-    @Test("Only fragmented OCR or a confirmed marginal identifier can be ignored on backs")
+    @Test("Only likely show-through may ignore fragmented OCR, and printing still protects the back")
     func duplexTextEvidence() {
-        let ghost = DuplexBackArtifact.showThrough
-        #expect(ghost.matchesOCR(""))
-        #expect(ghost.matchesOCR(String(repeating: "a . K zS & d ", count: 10)))
-        #expect(!ghost.matchesOCR("7"))
-        #expect(!ghost.matchesOCR("Paid in full"))
-        #expect(!ghost.matchesOCR(String(repeating: "This is readable text ", count: 12)))
-
-        let code = DuplexBackArtifact.edgeCode
-        func tsv(_ word: String, x: Int = 9) -> String {
-            """
-            level\tpage_num\tpar_num\tblock_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext
-            1\t1\t0\t0\t0\t0\t0\t0\t600\t840\t-1\t###PAGE###
-            5\t1\t1\t0\t0\t0\t9\t300\t8\t180\t100\tAB0192837465AB0192837465AB0192837465
-            5\t1\t1\t0\t0\t1\t\(x)\t510\t8\t20\t100\t\(word)
-            """
-        }
-        #expect(code.matchesOCR(tsv("123")))
-        #expect(!code.matchesOCR(tsv("7", x: 290)))
-        #expect(!code.matchesOCR(tsv("note", x: 55)))
-        #expect(!code.matchesOCR(tsv("7", x: -1)))
-        #expect(!code.matchesOCR(tsv("123") + "\ninvalid record"))
-        #expect(!code.matchesOCR("AB0192837465"))
-        #expect(!code.matchesOCR(""))
+        let back = NativeBlankPageDecision(isBlank: true, detail: "", isShowThroughCandidate: true)
+        let fragments = String(repeating: "a . K zS & d ", count: 10)
+        #expect(!back.textProtectsPage(""))
+        #expect(!back.textProtectsPage(fragments))
+        #expect(back.textProtectsPage("7"))
+        #expect(back.textProtectsPage("Paid in full"))
+        #expect(back.textProtectsPage(String(repeating: "This is readable text ", count: 12)))
+        #expect(back.textProtectsPage("AB0192837465AB0192837465AB0192837465"))
+        #expect(back.textProtectsPage(String(repeating: "A 2 4 . 7 9 ", count: 10)))
+        #expect(back.textProtectsPage(String(repeating: "A B C D ", count: 10)))
+        #expect(NativeBlankPageDecision(isBlank: true, detail: "").textProtectsPage(fragments))
     }
 
     @Test("Text or an unsuccessful text check protects a blank-looking image", arguments: [true, false])

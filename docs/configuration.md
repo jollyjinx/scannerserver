@@ -286,14 +286,14 @@ preserves it. If every side qualifies for removal, the assembled document keeps 
 With the factory thresholds, multipage ScanSnap Wi-Fi OCR jobs also check for folded backs.
 The scanner identifies the physical back of each sheet. This check requires a bright, nearly
 empty image with a dark scanner shadow running across the end of the page. It looks for pen
-strokes around folds and in the margins. It can ignore fragmented OCR from printing that shows
-through the paper, or a single long, narrow tracking code printed vertically near the edge.
-For the code, the image and the positions of all recognized letters and digits must agree
-that the rest of the sheet is empty. A page number alone does not qualify as a tracking code.
+strokes around folds and in the margins. Printing on the back keeps the page, even if the only
+printing is a narrow vertical tracking code. The detector checks the image itself so a code
+can protect the page even when OCR cannot read it.
 
-Fronts, simplex scans, imported PDFs and jobs with custom thresholds use the ordinary check.
-Unusual paper, punch holes or stronger show-through can still leave extra pages. If the code
-itself matters, disable **Remove blanks** in the preset.
+When there is no evidence of printing on the back, the detector can ignore fragmented OCR
+from text showing through the paper. Fronts, simplex scans, imported PDFs and jobs with custom
+thresholds use the ordinary check. Unusual paper, punch holes or stronger show-through can
+still leave extra pages.
 
 For important originals, keep the source PDF while checking results on your own scans.
 Disabling **Remove blanks** in a preset preserves every page.

@@ -438,11 +438,12 @@ extension NativeDocumentToolExecutor {
             try Task.checkCancellation()
             let text: ProcessResult
             do {
-                var arguments = ["-f", String(page), "-l", String(page), "-nopgbrk", "-enc", "UTF-8"]
-                if decision.duplexArtifact == .edgeCode { arguments.append("-tsv") }
                 text = try await executor.execute(nativeRequest(
                     executable: "pdftotext",
-                    arguments: arguments + [options.pdfPath, "-"],
+                    arguments: [
+                        "-f", String(page), "-l", String(page), "-nopgbrk",
+                        "-enc", "UTF-8", options.pdfPath, "-",
+                    ],
                     inheriting: request
                 ))
             } catch is CancellationError {
@@ -455,9 +456,7 @@ extension NativeDocumentToolExecutor {
                 )
             }
             try Task.checkCancellation()
-            let matchesBlank = decision.duplexArtifact?.matchesOCR(text.standardOutput)
-                ?? !text.standardOutput.contains(where: { $0.isLetter || $0.isNumber })
-            if !text.succeeded || !matchesBlank {
+            if !text.succeeded || decision.textProtectsPage(text.standardOutput) {
                 let reason = text.succeeded ? "text" : "unverified text"
                 decision = NativeBlankPageDecision(isBlank: false, detail: decision.detail + " " + reason)
             }
