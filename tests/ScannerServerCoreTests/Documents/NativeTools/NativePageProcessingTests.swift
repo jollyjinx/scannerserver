@@ -217,6 +217,70 @@ struct NativePageProcessingTests {
         #expect(try blank(sheet, options))
     }
 
+    @Test("Folded backs keep printing in either margin even without OCR")
+    func foldedDuplexBack() throws {
+        let executor = NativeDocumentToolExecutor(executor: FakeNativeDocumentProcessExecutor(stubs: []))
+        let width = 900, height = 1200
+        var pixels = Data(repeating: 246, count: width * height)
+        func decide(_ extra: [String] = ["--duplex-back"]) throws -> NativeBlankPageDecision {
+            try executor.blankPageDecision(
+                grayscale: pixels, width: width, height: height, dpi: 150,
+                options: NativeRemoveBlankPagesOptions(arguments: ["scan.pdf"] + extra)
+            )
+        }
+        // Two slightly skewed folds. These fail both factory sample checks.
+        for x in 0..<width {
+            for y in [405, 810] {
+                for dy in 0..<3 {
+                    pixels[(y + dy + x / 340) * width + x] = dy == 0 ? 190 : 216
+                }
+            }
+        }
+        #expect(try !decide().isBlank)
+        for x in 20..<(width - 20) {
+            for y in 1170...1173 { pixels[(y + x / 300) * width + x] = 85 }
+        }
+        #expect(try decide().isBlank)
+        #expect(try !decide([]).isBlank)
+        #expect(try !decide(["--duplex-back", "--mean-threshold", "249"]).isBlank)
+
+        let unmarked = pixels
+        // A tracking code can be the only printing, entirely outside the sample grid.
+        // Its image alone must veto removal, even when OCR produces no usable text.
+        for left in [18, width - 26] {
+            pixels = unmarked
+            for y in 420..<780 where y % 8 < 6 {
+                for x in left..<(left + 8) { pixels[y * width + x] = 90 }
+            }
+            #expect(try !decide().isBlank)
+        }
+
+        // Faint sloping pen stroke over a fold, a straight stroke in the body,
+        // and a dark mark entirely in the margin must independently protect it.
+        for (x, y, slope, ink) in [(200, 384, 1, 220), (400, 610, 0, 220), (6, 60, 0, 50)] {
+            pixels = unmarked
+            for i in 0..<48 {
+                for j in 0..<3 { pixels[(y + i) * width + x + slope * i + j] = UInt8(ink) }
+            }
+            #expect(try !decide().isBlank)
+        }
+    }
+
+    @Test("Only likely show-through may ignore fragmented OCR, and printing still protects the back")
+    func duplexTextEvidence() {
+        let back = NativeBlankPageDecision(isBlank: true, detail: "", isShowThroughCandidate: true)
+        let fragments = String(repeating: "a . K zS & d ", count: 10)
+        #expect(!back.textProtectsPage(""))
+        #expect(!back.textProtectsPage(fragments))
+        #expect(back.textProtectsPage("7"))
+        #expect(back.textProtectsPage("Paid in full"))
+        #expect(back.textProtectsPage(String(repeating: "This is readable text ", count: 12)))
+        #expect(back.textProtectsPage("AB0192837465AB0192837465AB0192837465"))
+        #expect(back.textProtectsPage(String(repeating: "A 2 4 . 7 9 ", count: 10)))
+        #expect(back.textProtectsPage(String(repeating: "A B C D ", count: 10)))
+        #expect(NativeBlankPageDecision(isBlank: true, detail: "").textProtectsPage(fragments))
+    }
+
     @Test("Text or an unsuccessful text check protects a blank-looking image", arguments: [true, false])
     func blankTextVeto(success: Bool) async throws {
         let table = """

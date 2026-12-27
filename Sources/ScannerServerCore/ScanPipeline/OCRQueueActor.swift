@@ -1162,7 +1162,9 @@ public actor OCRQueueActor {
         let blankPageConfiguration = job.removeBlankPages
             ? OCRWorkerBlankPageConfiguration(
                 request: try DocumentProcessingOptions(environment: environment)
-                    .removeBlankPagesRequest(pdfPath: outputPath)
+                    .removeBlankPagesRequest(
+                        pdfPath: outputPath, duplexBack: job.streamingPageWork?.isDuplexBack == true
+                    )
             )
             : nil
         return JobExecutionResult(try await ocrExecutor.execute(ocrRequest(

@@ -280,9 +280,20 @@ additional test.
 Before removing a candidate, the detector looks for groups of sharp strokes at full resolution,
 including in the margin. It ignores isolated dust, long feed streaks and scanner frames.
 A check mark, short note, stamp or page number can preserve the page even when OCR misses it.
-The page also stays if Poppler finds letters or digits or cannot verify the text layer.
-Punch holes and text read through thin paper can therefore leave extra pages. If every page
-qualifies for removal, the assembled document keeps one.
+Normally any letter or digit found by Poppler protects the page. A failed text check always
+preserves it. If every side qualifies for removal, the assembled document keeps one.
+
+With the factory thresholds, multipage ScanSnap Wi-Fi OCR jobs also check for folded backs.
+The scanner identifies the physical back of each sheet. This check requires a bright, nearly
+empty image with a dark scanner shadow running across the end of the page. It looks for pen
+strokes around folds and in the margins. Printing on the back keeps the page, even if the only
+printing is a narrow vertical tracking code. The detector checks the image itself so a code
+can protect the page even when OCR cannot read it.
+
+When there is no evidence of printing on the back, the detector can ignore fragmented OCR
+from text showing through the paper. Fronts, simplex scans, imported PDFs and jobs with custom
+thresholds use the ordinary check. Unusual paper, punch holes or stronger show-through can
+still leave extra pages.
 
 For important originals, keep the source PDF while checking results on your own scans.
 Disabling **Remove blanks** in a preset preserves every page.

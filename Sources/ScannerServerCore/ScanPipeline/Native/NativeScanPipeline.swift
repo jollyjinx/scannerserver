@@ -683,12 +683,13 @@ struct DocumentProcessingOptions {
         cropDebug = Self.nonEmpty(environment["SCAN_CROP_DEBUG"]) != nil
     }
 
-    func removeBlankPagesRequest(pdfPath: String) -> RemoveBlankPagesRequest {
+    func removeBlankPagesRequest(pdfPath: String, duplexBack: Bool = false) -> RemoveBlankPagesRequest {
         RemoveBlankPagesRequest(
             pdfPath: pdfPath,
             whiteThreshold: whiteThreshold,
             contentRatioThreshold: contentRatioThreshold,
             meanThreshold: meanThreshold,
+            duplexBack: duplexBack,
             debug: blankDebug
         )
     }

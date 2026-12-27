@@ -133,6 +133,7 @@ public struct OCRWorkerContainerConfiguration: Equatable, Sendable {
             "--blank-content-ratio-threshold", String(configuration.contentRatioThreshold),
             "--blank-mean-threshold", String(configuration.meanThreshold),
         ]
+        if configuration.duplexBack == true { arguments.append("--blank-duplex-back") }
         if configuration.debug { arguments.append("--blank-debug") }
         return arguments
     }

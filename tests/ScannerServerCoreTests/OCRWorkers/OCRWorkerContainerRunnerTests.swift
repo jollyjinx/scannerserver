@@ -138,6 +138,23 @@ struct OCRWorkerContainerRunnerTests {
         ])
     }
 
+    @Test("Duplex back hints survive manifests and both worker command paths")
+    func duplexBack() throws {
+        let decoder = JSONDecoder()
+        let original = OCRWorkerBlankPageConfiguration(duplexBack: true)
+        let data = try JSONEncoder().encode(original)
+        let decoded = try decoder.decode(OCRWorkerBlankPageConfiguration.self, from: data)
+        #expect(decoded.request(pdfPath: "page.pdf").command.arguments.contains("--duplex-back"))
+        let nested = try OCRWorkerContainerConfiguration(cpuLimitPerJob: 1).processRequest(
+            lease: testContainerLease(blankPageConfiguration: decoded),
+            workspace: URL(fileURLWithPath: "/tmp/worker")
+        )
+        #expect(nested.arguments.contains("--blank-duplex-back"))
+        let old = Data(#"{"whiteThreshold":230,"contentRatioThreshold":0.003,"meanThreshold":248,"debug":false}"#.utf8)
+        let legacy = try decoder.decode(OCRWorkerBlankPageConfiguration.self, from: old)
+        #expect(!legacy.request(pdfPath: "page.pdf").command.arguments.contains("--duplex-back"))
+    }
+
     @Test("Apple container runs per-page blank removal inside the isolated worker job")
     func blankPageRequest() throws {
         let workspace = URL(fileURLWithPath: "/tmp/worker-job", isDirectory: true)

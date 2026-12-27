@@ -86,6 +86,8 @@ public struct OCRWorkerCropConfiguration: Codable, Equatable, Sendable {
 }
 
 public struct OCRWorkerBlankPageConfiguration: Codable, Equatable, Sendable {
+    // Older manifests have no side information. Absence keeps the general PDF policy.
+    public let duplexBack: Bool?
     public let whiteThreshold: Int
     public let contentRatioThreshold: Double
     public let meanThreshold: Double
@@ -95,8 +97,10 @@ public struct OCRWorkerBlankPageConfiguration: Codable, Equatable, Sendable {
         whiteThreshold: Int = 230,
         contentRatioThreshold: Double = 0.003,
         meanThreshold: Double = 248.0,
+        duplexBack: Bool = false,
         debug: Bool = false
     ) {
+        self.duplexBack = duplexBack ? true : nil
         self.whiteThreshold = whiteThreshold
         self.contentRatioThreshold = contentRatioThreshold
         self.meanThreshold = meanThreshold
@@ -108,6 +112,7 @@ public struct OCRWorkerBlankPageConfiguration: Codable, Equatable, Sendable {
             whiteThreshold: request.whiteThreshold,
             contentRatioThreshold: request.contentRatioThreshold,
             meanThreshold: request.meanThreshold,
+            duplexBack: request.duplexBack,
             debug: request.debug
         )
     }
@@ -119,6 +124,7 @@ public struct OCRWorkerBlankPageConfiguration: Codable, Equatable, Sendable {
             contentRatioThreshold: contentRatioThreshold,
             meanThreshold: meanThreshold,
             keepOne: false,
+            duplexBack: duplexBack == true,
             debug: debug
         )
     }

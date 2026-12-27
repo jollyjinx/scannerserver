@@ -456,7 +456,7 @@ extension NativeDocumentToolExecutor {
                 )
             }
             try Task.checkCancellation()
-            if !text.succeeded || text.standardOutput.contains(where: { $0.isLetter || $0.isNumber }) {
+            if !text.succeeded || decision.textProtectsPage(text.standardOutput) {
                 let reason = text.succeeded ? "text" : "unverified text"
                 decision = NativeBlankPageDecision(isBlank: false, detail: decision.detail + " " + reason)
             }

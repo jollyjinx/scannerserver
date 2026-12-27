@@ -164,6 +164,7 @@ struct ScanSnapAcquisitionTests {
         #expect(await connection.didShutdownWriting)
         #expect(await connection.isClosed)
         #expect(await arrivals.pageNumbers == [1, 2])
+        #expect(await arrivals.duplexBacks == [false, true])
         #expect(await arrivals.outputExistedAtArrival == [false, false])
     }
 
@@ -194,6 +195,7 @@ struct ScanSnapAcquisitionTests {
 private actor AcquiredPageRecorder {
     let outputURL: URL
     var pageNumbers: [Int] = []
+    var duplexBacks: [Bool] = []
     var outputExistedAtArrival: [Bool] = []
 
     init(outputURL: URL) {
@@ -202,6 +204,7 @@ private actor AcquiredPageRecorder {
 
     func record(_ page: ScanSnapAcquiredPage) {
         pageNumbers.append(page.pageNumber)
+        duplexBacks.append(page.isDuplexBack)
         outputExistedAtArrival.append(FileManager.default.fileExists(atPath: outputURL.path))
     }
 }

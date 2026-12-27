@@ -10,6 +10,7 @@ struct NativeRemoveBlankPagesOptions: Equatable, Sendable {
     var contentRatioThreshold = 0.003
     var meanThreshold = 248.0
     var keepOne = true
+    var duplexBack = false
     var debug = false
 
     init(arguments: [String]) throws {
@@ -27,6 +28,8 @@ struct NativeRemoveBlankPagesOptions: Equatable, Sendable {
                 contentRatioThreshold = try Self.floatingPoint(after: &index, in: arguments)
             case "--mean-threshold":
                 meanThreshold = try Self.floatingPoint(after: &index, in: arguments)
+            case "--duplex-back":
+                duplexBack = true
             case "--keep-one":
                 keepOne = true
             case "--no-keep-one":
@@ -141,6 +144,7 @@ struct NativeCropPDFPagesOptions: Equatable, Sendable {
 struct NativeBlankPageDecision: Equatable, Sendable {
     let isBlank: Bool
     let detail: String
+    var isShowThroughCandidate = false
 
     static func evaluate(
         nonwhiteRatio: Double,

@@ -280,8 +280,8 @@ struct OCRQueueActorTests {
         #expect(try Data(contentsOf: final) == pdf)
     }
 
-    @Test("Streaming blank removal runs per page and is not repeated after assembly")
-    func streamingBlankRemoval() async throws {
+    @Test("Streaming blank removal runs per page and is not repeated after assembly", arguments: [false, true])
+    func streamingBlankRemoval(back: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
             "streaming-blank-tests-\(UUID().uuidString)",
             isDirectory: true
@@ -318,7 +318,7 @@ struct OCRQueueActorTests {
 
         try await queue.submitStreamingPage(
             batchID: batchID,
-            page: ScanSnapAcquiredPage(pageNumber: 1, jpegData: Data([0xff, 0xd8, 0xff, 0xd9]))
+            page: ScanSnapAcquiredPage(pageNumber: 1, jpegData: Data([0xff, 0xd8, 0xff, 0xd9]), isDuplexBack: back)
         )
         try await queue.finishStreamingScan(batchID: batchID, pageCount: 1)
         await queue.waitUntilIdle()
@@ -330,9 +330,11 @@ struct OCRQueueActorTests {
         #expect(await executor.ocrRequests().first?.blankPageConfiguration == OCRWorkerBlankPageConfiguration(
             whiteThreshold: 240,
             contentRatioThreshold: 0.004,
-            meanThreshold: 249
+            meanThreshold: 249,
+            duplexBack: back
         ))
         #expect(requests[1].arguments.contains("--no-keep-one"))
+        #expect(requests[1].arguments.contains("--duplex-back") == back)
         #expect(requests[2].arguments.first == "--show-npages")
         #expect(try Data(contentsOf: final) == pdf)
     }

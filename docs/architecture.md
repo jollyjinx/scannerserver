@@ -253,8 +253,14 @@ subclasses and the model lookup when updating the OCRmyPDF pin.
 [Blank analysis](../Sources/ScannerServerCore/Documents/NativeTools/NativeBlankPageAnalysis.swift)
 combines calibrated grayscale statistics with a Sobel edge pass on candidate images. Connected
 tiles roughly one millimetre across preserve localized strokes, including those near the edges.
-A final page-scoped `pdftotext` check can veto removal. Its output stays out of diagnostics.
-The queue still owns the keep-one rule for independently processed pages. The [operator
+Acquisition passes the physical rear-side flag through the streaming reservation and optional
+`duplexBack` worker configuration field. Source order alone cannot identify a rear side.
+Only flagged factory-calibrated pages can qualify for the scanner-shadow and fold check.
+The detector checks the full image for ink outside the scanner shadow, including the margins.
+Only a back without evidence of printing can qualify for the fragmented show-through OCR
+exception. A page-scoped `pdftotext` check protects readable text and digit-heavy fragments.
+Text stays out of diagnostics. The document module owns the keep-one rule
+for independently processed pages. The [operator
 reference](configuration.md#blank-page-removal) describes the thresholds and known limitations.
 
 ## Compatibility Contracts

@@ -20,6 +20,7 @@ public struct RemoveBlankPagesRequest: ExternalDocumentToolRequest, Equatable, S
     public var contentRatioThreshold: Double
     public var meanThreshold: Double
     public var keepOne: Bool
+    public var duplexBack: Bool
     public var debug: Bool
 
     public init(
@@ -28,6 +29,7 @@ public struct RemoveBlankPagesRequest: ExternalDocumentToolRequest, Equatable, S
         contentRatioThreshold: Double = 0.003,
         meanThreshold: Double = 248.0,
         keepOne: Bool = true,
+        duplexBack: Bool = false,
         debug: Bool = false
     ) {
         self.pdfPath = pdfPath
@@ -35,6 +37,7 @@ public struct RemoveBlankPagesRequest: ExternalDocumentToolRequest, Equatable, S
         self.contentRatioThreshold = contentRatioThreshold
         self.meanThreshold = meanThreshold
         self.keepOne = keepOne
+        self.duplexBack = duplexBack
         self.debug = debug
     }
 
@@ -45,6 +48,7 @@ public struct RemoveBlankPagesRequest: ExternalDocumentToolRequest, Equatable, S
             "--content-ratio-threshold", decimal(contentRatioThreshold, defaultValue: 0.003, defaultText: "0.003"),
             "--mean-threshold", decimal(meanThreshold, defaultValue: 248.0, defaultText: "248.0"),
         ]
+        if duplexBack { arguments.append("--duplex-back") }
         if !keepOne {
             arguments.append("--no-keep-one")
         }
