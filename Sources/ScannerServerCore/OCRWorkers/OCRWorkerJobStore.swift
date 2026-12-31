@@ -25,13 +25,35 @@ public actor OCRWorkerJobStore {
     private struct StoredJobs: Codable, Sendable {
         let formatVersion: Int
         var jobs: [StoredJob]
+        var history: [OCRWorkerJobHistoryEntry]?
+        var statistics: OCRWorkerJobStatistics?
+    }
+
+    private struct State {
+        var jobs: [String: StoredJob] = [:]
+        var report = OCRWorkerJobReport()
+        var resultOwners: Set<String> = []
+        var results: [String: OCRWorkerJobSnapshot] = [:]
+
+        mutating func finish(_ snapshot: OCRWorkerJobSnapshot) {
+            let jobID = snapshot.manifest.jobID
+            jobs.removeValue(forKey: jobID)
+            if resultOwners.contains(jobID) { results[jobID] = snapshot }
+            report.record(snapshot)
+        }
+
+        func terminalStatus(_ jobID: String) -> OCRWorkerJobStatus? {
+            results[jobID]?.status ?? report.history.first { $0.jobID == jobID }?.status
+        }
     }
 
     public let fileURL: URL?
     public let leaseDurationSeconds: TimeInterval
 
     private let leaseTokenProvider: LeaseTokenProvider
-    private var jobs: [String: StoredJob]
+    nonisolated let dispatchUpdates = WebUpdateNotifier()
+    private var state: State
+    private var needsMigration: Bool
 
     public init(
         fileURL: URL? = nil,
@@ -47,18 +69,26 @@ public actor OCRWorkerJobStore {
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
+        var loaded = State()
+        var migrate = false
         if let fileURL,
            let data = try? Data(contentsOf: fileURL),
            let stored = try? decoder.decode(StoredJobs.self, from: data),
-           stored.formatVersion == 1 {
-            var loaded: [String: StoredJob] = [:]
-            for job in stored.jobs {
-                loaded[job.manifest.jobID] = job
+           stored.formatVersion == 1 || stored.formatVersion == 2 {
+            migrate = stored.formatVersion == 1
+            loaded.report.history = Array((stored.history ?? []).suffix(OCRWorkerJobReport.historyLimit))
+            loaded.report.statistics = stored.statistics ?? OCRWorkerJobStatistics()
+            let ordered = stored.jobs.sorted { $0.updatedAt < $1.updatedAt }
+            for job in ordered {
+                if job.status == .queued || job.status == .leased {
+                    loaded.jobs[job.manifest.jobID] = job
+                } else {
+                    loaded.finish(Self.snapshot(job))
+                }
             }
-            jobs = loaded
-        } else {
-            jobs = [:]
         }
+        state = loaded
+        needsMigration = migrate
     }
 
     public static func defaultFileURL(
@@ -73,9 +103,12 @@ public actor OCRWorkerJobStore {
     }
 
     @discardableResult
-    public func enqueue(_ manifest: OCRWorkerJobManifest) throws -> OCRWorkerJobSnapshot {
+    public func enqueue(
+        _ manifest: OCRWorkerJobManifest,
+        retainResult: Bool = false
+    ) async throws -> OCRWorkerJobSnapshot {
         try validate(manifest)
-        guard jobs[manifest.jobID] == nil else {
+        guard state.jobs[manifest.jobID] == nil, state.terminalStatus(manifest.jobID) == nil else {
             throw OCRWorkerJobStoreError.duplicateJob(manifest.jobID)
         }
         let job = StoredJob(
@@ -89,9 +122,12 @@ public actor OCRWorkerJobStore {
             startedAt: nil,
             updatedAt: manifest.createdAt
         )
-        jobs[manifest.jobID] = job
-        try persist()
-        return snapshot(job)
+        var next = state
+        next.jobs[manifest.jobID] = job
+        if retainResult { next.resultOwners.insert(manifest.jobID) }
+        try commit(next)
+        await dispatchUpdates.notify()
+        return Self.snapshot(job)
     }
 
     public func leaseNext(
@@ -100,34 +136,33 @@ public actor OCRWorkerJobStore {
         capabilities: [String] = [],
         maximumActiveLeases: Int? = nil,
         now: Date = Date()
-    ) throws -> OCRWorkerJobLease? {
+    ) async throws -> OCRWorkerJobLease? {
         guard !workerID.isEmpty else { throw OCRWorkerJobStoreError.invalidLease }
-        let reclaimed = requeueExpiredLeasesWithoutPersisting(now: now)
+        try Task.checkCancellation()
+        var next = state
+        let reclaimed = Self.requeueLeases(in: &next, now: now) { $0.expiresAt <= now }
         if let maximumActiveLeases,
-           activeLeaseCount(workerID: workerID) >= max(1, maximumActiveLeases) {
-            if reclaimed > 0 { try persist() }
+           next.jobs.values.count(where: { $0.lease?.workerID == workerID }) >= max(1, maximumActiveLeases) {
+            try await commitReclaimed(next, count: reclaimed)
             return nil
         }
         let supportedLanguages = Set(ocrLanguages)
         let supportedCapabilities = Set(capabilities)
-        let candidates = jobs.values.filter { job in
+        guard var job = next.jobs.values.lazy.filter({ job in
             job.status == .queued
                 && job.manifest.ocrLanguages.allSatisfy(supportedLanguages.contains)
                 && (!job.manifest.cropPages
                     || supportedCapabilities.contains(OCRWorkerCapability.cropPDFPages))
                 && (!job.manifest.removeBlankPages
                     || supportedCapabilities.contains(OCRWorkerCapability.removeBlankPDFPages))
-        }
-        guard let jobID = candidates.sorted(by: jobOrder).first?.manifest.jobID else {
-            if reclaimed > 0 { try persist() }
+        }).min(by: Self.jobOrder) else {
+            try await commitReclaimed(next, count: reclaimed)
             return nil
         }
 
-        var job = jobs[jobID]!
-        let token = leaseTokenProvider()
         let lease = StoredLease(
             workerID: workerID,
-            token: token,
+            token: leaseTokenProvider(),
             leasedAt: now,
             expiresAt: now.addingTimeInterval(leaseDurationSeconds)
         )
@@ -138,9 +173,21 @@ public actor OCRWorkerJobStore {
         job.completedWorkerID = nil
         job.startedAt = now
         job.updatedAt = now
-        jobs[jobID] = job
-        try persist()
+        next.jobs[job.manifest.jobID] = job
+        try commit(next)
+        await dispatchUpdates.notify()
         return assignment(job: job, lease: lease)
+    }
+
+    var nextLeaseExpiry: Date? {
+        state.jobs.values.compactMap { $0.lease?.expiresAt }.min()
+    }
+
+    private func commitReclaimed(_ next: State, count: Int) async throws {
+        if count > 0 {
+            try commit(next)
+            await dispatchUpdates.notify()
+        }
     }
 
     @discardableResult
@@ -159,8 +206,9 @@ public actor OCRWorkerJobStore {
         lease.expiresAt = now.addingTimeInterval(leaseDurationSeconds)
         job.lease = lease
         job.updatedAt = now
-        jobs[jobID] = job
-        try persist()
+        var next = state
+        next.jobs[jobID] = job
+        try commit(next)
         return assignment(job: job, lease: lease)
     }
 
@@ -171,7 +219,7 @@ public actor OCRWorkerJobStore {
         leaseToken: String,
         result: OCRWorkerJobResult,
         now: Date = Date()
-    ) throws -> OCRWorkerJobSnapshot {
+    ) async throws -> OCRWorkerJobSnapshot {
         guard result.outputByteCount > 0, Self.isSHA256(result.outputSHA256) else {
             throw OCRWorkerJobStoreError.invalidResult
         }
@@ -187,9 +235,7 @@ public actor OCRWorkerJobStore {
         job.failure = nil
         job.completedWorkerID = workerID
         job.updatedAt = now
-        jobs[jobID] = job
-        try persist()
-        return snapshot(job)
+        return try await finish(job)
     }
 
     @discardableResult
@@ -199,7 +245,7 @@ public actor OCRWorkerJobStore {
         leaseToken: String,
         failure: String,
         now: Date = Date()
-    ) throws -> OCRWorkerJobSnapshot {
+    ) async throws -> OCRWorkerJobSnapshot {
         var (job, _) = try authenticatedLease(
             jobID: jobID,
             workerID: workerID,
@@ -211,94 +257,78 @@ public actor OCRWorkerJobStore {
         job.failure = String(failure.prefix(4_096))
         job.completedWorkerID = workerID
         job.updatedAt = now
-        jobs[jobID] = job
-        try persist()
-        return snapshot(job)
+        return try await finish(job)
     }
 
     @discardableResult
-    public func cancel(jobID: String, now: Date = Date()) throws -> OCRWorkerJobSnapshot {
-        guard var job = jobs[jobID] else {
-            throw OCRWorkerJobStoreError.unknownJob(jobID)
-        }
-        guard job.status == .queued || job.status == .leased else {
-            throw OCRWorkerJobStoreError.invalidTransition(from: job.status, to: .cancelled)
+    public func cancel(jobID: String, now: Date = Date()) async throws -> OCRWorkerJobSnapshot {
+        guard var job = state.jobs[jobID] else {
+            throw transitionError(jobID: jobID, to: .cancelled)
         }
         job.status = .cancelled
         job.lease = nil
         job.updatedAt = now
-        jobs[jobID] = job
-        try persist()
-        return snapshot(job)
+        return try await finish(job)
+    }
+
+    private func finish(_ job: StoredJob) async throws -> OCRWorkerJobSnapshot {
+        let snapshot = Self.snapshot(job)
+        var next = state
+        next.finish(snapshot)
+        try commit(next)
+        await dispatchUpdates.notify()
+        return snapshot
     }
 
     @discardableResult
-    public func cancelJobs(referencing path: String, now: Date = Date()) throws -> Int {
-        try cancelJobs(now: now) { job in
+    public func cancelJobs(referencing path: String, now: Date = Date()) async throws -> Int {
+        try await cancelJobs(now: now) { job in
             self.job(job, references: path)
         }
     }
 
     @discardableResult
-    public func cancelNonterminalJobs(now: Date = Date()) throws -> Int {
-        try cancelJobs(now: now) { _ in true }
+    public func cancelNonterminalJobs(now: Date = Date()) async throws -> Int {
+        try await cancelJobs(now: now) { _ in true }
     }
 
     @discardableResult
-    public func requeueExpiredLeases(now: Date = Date()) throws -> Int {
-        let count = requeueExpiredLeasesWithoutPersisting(now: now)
-        if count > 0 { try persist() }
+    public func requeueExpiredLeases(now: Date = Date()) async throws -> Int {
+        var next = state
+        let count = Self.requeueLeases(in: &next, now: now) { $0.expiresAt <= now }
+        try await commitReclaimed(next, count: count)
         return count
     }
 
     @discardableResult
-    public func requeueLeases(workerID: String, now: Date = Date()) throws -> Int {
-        var count = 0
-        for jobID in jobs.keys {
-            guard var job = jobs[jobID],
-                  job.status == .leased,
-                  job.lease?.workerID == workerID else {
-                continue
-            }
-            job.status = .queued
-            job.lease = nil
-            job.failure = nil
-            job.updatedAt = now
-            jobs[jobID] = job
-            count += 1
-        }
-        if count > 0 { try persist() }
+    public func requeueLeases(workerID: String, now: Date = Date()) async throws -> Int {
+        var next = state
+        let count = Self.requeueLeases(in: &next, now: now) { $0.workerID == workerID }
+        try await commitReclaimed(next, count: count)
         return count
     }
 
-    public func snapshots() -> [OCRWorkerJobSnapshot] {
-        jobs.values.sorted(by: jobOrder).map(snapshot)
-    }
-
-    private func activeLeaseCount(workerID: String) -> Int {
-        jobs.values.count { job in
-            job.status == .leased && job.lease?.workerID == workerID
-        }
+    func report() -> OCRWorkerJobReport {
+        var report = state.report
+        report.activeJobs = state.jobs.values.sorted(by: Self.jobOrder).map(Self.snapshot)
+        return report
     }
 
     private func cancelJobs(
         now: Date,
         matching predicate: (StoredJob) -> Bool
-    ) throws -> Int {
+    ) async throws -> Int {
+        var next = state
         var count = 0
-        for jobID in jobs.keys {
-            guard var job = jobs[jobID],
-                  job.status == .queued || job.status == .leased,
-                  predicate(job) else {
-                continue
-            }
+        for var job in state.jobs.values where predicate(job) {
             job.status = .cancelled
             job.lease = nil
             job.updatedAt = now
-            jobs[jobID] = job
+            next.finish(Self.snapshot(job))
             count += 1
         }
-        if count > 0 { try persist() }
+        if count > 0 || needsMigration { try commit(next) }
+        if count > 0 { await dispatchUpdates.notify() }
         return count
     }
 
@@ -324,10 +354,21 @@ public actor OCRWorkerJobStore {
     }
 
     public func snapshot(jobID: String) throws -> OCRWorkerJobSnapshot {
-        guard let job = jobs[jobID] else {
-            throw OCRWorkerJobStoreError.unknownJob(jobID)
+        if let job = state.jobs[jobID] { return Self.snapshot(job) }
+        if let result = state.results[jobID] { return result }
+        throw OCRWorkerJobStoreError.unknownJob(jobID)
+    }
+
+    func releaseResult(jobID: String) {
+        state.resultOwners.remove(jobID)
+        state.results.removeValue(forKey: jobID)
+    }
+
+    private func transitionError(jobID: String, to status: OCRWorkerJobStatus) -> OCRWorkerJobStoreError {
+        if let previous = state.terminalStatus(jobID) {
+            return .invalidTransition(from: previous, to: status)
         }
-        return snapshot(job)
+        return .unknownJob(jobID)
     }
 
     public func authorizeLease(
@@ -350,8 +391,8 @@ public actor OCRWorkerJobStore {
         leaseToken: String,
         now: Date
     ) throws -> (StoredJob, StoredLease) {
-        guard let job = jobs[jobID] else {
-            throw OCRWorkerJobStoreError.unknownJob(jobID)
+        guard let job = state.jobs[jobID] else {
+            throw transitionError(jobID: jobID, to: .leased)
         }
         guard job.status == .leased, let lease = job.lease else {
             throw OCRWorkerJobStoreError.invalidTransition(from: job.status, to: .leased)
@@ -365,19 +406,19 @@ public actor OCRWorkerJobStore {
         return (job, lease)
     }
 
-    private func requeueExpiredLeasesWithoutPersisting(now: Date) -> Int {
+    private static func requeueLeases(
+        in state: inout State,
+        now: Date,
+        matching predicate: (StoredLease) -> Bool
+    ) -> Int {
         var count = 0
-        for jobID in jobs.keys {
-            guard var job = jobs[jobID],
-                  job.status == .leased,
-                  let lease = job.lease,
-                  now >= lease.expiresAt else {
-                continue
-            }
+        for var job in state.jobs.values {
+            guard let lease = job.lease, predicate(lease) else { continue }
             job.status = .queued
             job.lease = nil
+            job.failure = nil
             job.updatedAt = now
-            jobs[jobID] = job
+            state.jobs[job.manifest.jobID] = job
             count += 1
         }
         return count
@@ -414,7 +455,7 @@ public actor OCRWorkerJobStore {
         )
     }
 
-    private func snapshot(_ job: StoredJob) -> OCRWorkerJobSnapshot {
+    private static func snapshot(_ job: StoredJob) -> OCRWorkerJobSnapshot {
         OCRWorkerJobSnapshot(
             manifest: job.manifest,
             status: job.status,
@@ -429,18 +470,29 @@ public actor OCRWorkerJobStore {
         )
     }
 
-    private func jobOrder(_ lhs: StoredJob, _ rhs: StoredJob) -> Bool {
+    private static func jobOrder(_ lhs: StoredJob, _ rhs: StoredJob) -> Bool {
         if lhs.manifest.createdAt == rhs.manifest.createdAt {
             return lhs.manifest.jobID < rhs.manifest.jobID
         }
         return lhs.manifest.createdAt < rhs.manifest.createdAt
     }
 
-    private func persist() throws {
+    private func commit(_ next: State) throws {
+        try persist(next)
+        state = next
+        needsMigration = false
+    }
+
+    private func persist(_ next: State) throws {
         guard let fileURL else { return }
         let directory = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stored = StoredJobs(formatVersion: 1, jobs: jobs.values.sorted(by: jobOrder))
+        let stored = StoredJobs(
+            formatVersion: 2,
+            jobs: next.jobs.values.sorted(by: Self.jobOrder),
+            history: next.report.history,
+            statistics: next.report.statistics
+        )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

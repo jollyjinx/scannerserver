@@ -1,6 +1,7 @@
 public protocol ScanSnapUDPTransport: Sendable {
     func bind(to localAddress: ScanSnapSocketAddress, allowsBroadcast: Bool) async throws -> UInt16
     func send(_ bytes: [UInt8], to remoteAddress: ScanSnapSocketAddress) async throws
+    /// A timeout of .max waits until a datagram arrives or the operation is cancelled.
     func receive(maximumBytes: Int, timeoutMilliseconds: UInt64) async throws -> ScanSnapDatagram?
     func close() async
 }

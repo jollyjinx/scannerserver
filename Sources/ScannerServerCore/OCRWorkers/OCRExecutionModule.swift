@@ -200,9 +200,20 @@ package struct OCRExecutionModule: OCRExecuting, Sendable {
             metadata: request.metadata,
             createdAt: now()
         )
-        _ = try await jobs.enqueue(manifest)
+        _ = try await jobs.enqueue(manifest, retainResult: true)
         JLog.notice("Queued remote OCR job \(manifest.jobID)")
 
+        do {
+            let result = try await waitForRemoteResult(manifest: manifest, outputURL: request.outputURL)
+            await jobs.releaseResult(jobID: manifest.jobID)
+            return result
+        } catch {
+            await jobs.releaseResult(jobID: manifest.jobID)
+            throw error
+        }
+    }
+
+    private func waitForRemoteResult(manifest: OCRWorkerJobManifest, outputURL: URL) async throws -> OCRExecutionResult {
         do {
             let assignmentDeadline = now().addingTimeInterval(configuration.assignmentWaitSeconds)
             let completionDeadline = now().addingTimeInterval(configuration.completionTimeoutSeconds)
@@ -219,12 +230,12 @@ package struct OCRExecutionModule: OCRExecuting, Sendable {
                 case .leased:
                     queuedDeadline = now().addingTimeInterval(configuration.assignmentWaitSeconds)
                 case .succeeded:
-                    guard fileSystem.regularFileExists(at: request.outputURL) else {
+                    guard fileSystem.regularFileExists(at: outputURL) else {
                         throw OCRRemoteDispatchError.resultMissing
                     }
                     return OCRExecutionResult(
                         outcome: .succeeded,
-                        standardOutput: request.outputURL.path + "\n",
+                        standardOutput: outputURL.path + "\n",
                         location: .remote
                     )
                 case .failed:

@@ -1,5 +1,5 @@
 import Foundation
-import ScannerServerCore
+@testable import ScannerServerCore
 import Testing
 
 @Suite("OCR worker job transfer coordinator")
@@ -139,7 +139,7 @@ struct OCRWorkerJobTransferCoordinatorTests {
             )
         }
 
-        #expect(try await fixture.jobs.snapshot(jobID: lease.manifest.jobID).status == .cancelled)
+        #expect(await fixture.jobs.report().history.first { $0.jobID == lease.manifest.jobID }?.status == .cancelled)
         #expect(!FileManager.default.fileExists(atPath: outputURL.path))
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.workspace.path)
         #expect(!leftovers.contains { $0.hasPrefix(".ocr-upload.") })
@@ -180,22 +180,38 @@ struct OCRWorkerJobTransferCoordinatorTests {
         #expect(try Data(contentsOf: outputURL) == result)
     }
 
+    @Test("A waiting worker receives new work or takes over an expired lease")
+    func longPollDispatch() async throws {
+        let fixture = try TransferFixture()
+        defer { fixture.remove() }
+        try await fixture.registerWorker()
+        let coordinator = fixture.coordinator(validator: AcceptingTransferValidator())
+        let request = OCRWorkerJobPollRequest(authenticationToken: fixture.authenticationToken, waitSeconds: 2)
+
+        async let pending = coordinator.leaseNext(workerID: fixture.workerID, request: request)
+        _ = try await fixture.jobs.enqueue(fixture.manifest(jobID: "fresh"))
+        let freshLease = try await pending
+        #expect(freshLease?.manifest.jobID == "fresh")
+        _ = try await fixture.jobs.cancel(jobID: "fresh")
+
+        _ = try await fixture.jobs.enqueue(fixture.manifest(jobID: "expired"))
+        _ = try await fixture.jobs.leaseNext(
+            workerID: "previous",
+            ocrLanguages: ["eng"],
+            now: Date().addingTimeInterval(-59.8)
+        )
+        let reassigned = try await coordinator.leaseNext(workerID: fixture.workerID, request: request)
+        #expect(reassigned?.manifest.jobID == "expired")
+        #expect(reassigned?.attempt == 2)
+    }
+
     @Test("Long polling propagates cancellation without an orphaned wait task")
     func pollingCancellation() async throws {
         let fixture = try TransferFixture()
         defer { fixture.remove() }
         try await fixture.registerWorker()
-        let coordinator = OCRWorkerJobTransferCoordinator(
-            registry: fixture.registry,
-            jobs: fixture.jobs,
-            outputDirectory: fixture.outputDirectory,
-            resultValidator: AcceptingTransferValidator(),
-            webUpdates: fixture.webUpdates,
-            sleep: { _ in throw CancellationError() }
-        )
-
-        await #expect(throws: CancellationError.self) {
-            _ = try await coordinator.leaseNext(
+        let task = Task {
+            try await fixture.coordinator(validator: AcceptingTransferValidator()).leaseNext(
                 workerID: fixture.workerID,
                 request: OCRWorkerJobPollRequest(
                     authenticationToken: fixture.authenticationToken,
@@ -203,6 +219,8 @@ struct OCRWorkerJobTransferCoordinatorTests {
                 )
             )
         }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
     }
 }
 

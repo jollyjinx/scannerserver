@@ -1,3 +1,6 @@
+import Dispatch
+import Synchronization
+
 #if os(Linux)
 import Glibc
 #else
@@ -13,7 +16,50 @@ public struct POSIXScanSnapUDPTransportFactory: ScanSnapUDPTransportFactory {
 }
 
 public actor POSIXScanSnapUDPTransport: ScanSnapUDPTransport {
+    private final class ReadWait: Sendable {
+        private struct State {
+            let source: any DispatchSourceRead
+            var activated = false
+            var result: Result<Bool, any Error>?
+        }
+
+        private let descriptor: Int32
+        // Linux's DispatchSourceRead lacks Sendable conformance. All source
+        // setup, activation and cancellation take place under this lock.
+        private let state: Mutex<State>
+
+        init(descriptor: Int32) {
+            self.descriptor = descriptor
+            state = Mutex(State(source: DispatchSource.makeReadSource(fileDescriptor: descriptor)))
+        }
+
+        func start(_ continuation: CheckedContinuation<Bool, any Error>) {
+            state.withLock { state in
+                state.source.setCancelHandler {
+                    closeDescriptor(self.descriptor)
+                    let result = self.state.withLock { $0.result }
+                    continuation.resume(with: result ?? .failure(CancellationError()))
+                }
+                state.source.setEventHandler { self.finish(.success(true)) }
+                state.source.activate()
+                state.activated = true
+                if state.result != nil { state.source.cancel() }
+            }
+        }
+
+        func finish(_ outcome: Result<Bool, any Error>) {
+            state.withLock { state in
+                guard state.result == nil else { return }
+                state.result = outcome
+                if state.activated { state.source.cancel() }
+            }
+        }
+    }
+
     private var descriptor: Int32
+    private var receiving = false
+    private var readWait: ReadWait?
+    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init() throws {
         descriptor = try makeSocket(type: scanSnapDatagramSocketType, operation: "socket(UDP)")
@@ -55,19 +101,63 @@ public actor POSIXScanSnapUDPTransport: ScanSnapUDPTransport {
         }
     }
 
-    public func receive(maximumBytes: Int, timeoutMilliseconds: UInt64) throws -> ScanSnapDatagram? {
+    public func receive(maximumBytes: Int, timeoutMilliseconds: UInt64) async throws -> ScanSnapDatagram? {
         guard maximumBytes > 0 else {
             throw ScanSnapSocketError.invalidBufferLength(maximumBytes)
         }
-        guard try waitForDescriptor(
-            descriptor,
-            events: Int16(POLLIN),
-            timeoutMilliseconds: timeoutMilliseconds,
-            operation: "receive(UDP)"
-        ) else {
-            return nil
+        guard descriptor >= 0 else { throw CancellationError() }
+        guard !receiving else {
+            throw ScanSnapSocketError.systemCall(operation: "receive(UDP)", code: EBUSY)
         }
+        receiving = true
+        defer { receiving = false }
 
+        let clock = ContinuousClock()
+        let deadline = timeoutMilliseconds == .max
+            ? nil : clock.now + .milliseconds(Int64(clamping: timeoutMilliseconds))
+        repeat {
+            try Task.checkCancellation()
+            if let datagram = try receiveAvailable(maximumBytes: maximumBytes) { return datagram }
+            if let deadline, clock.now >= deadline { return nil }
+        } while try await waitForReadability(until: deadline, clock: clock)
+        return nil
+    }
+
+    private func waitForReadability(
+        until deadline: ContinuousClock.Instant?,
+        clock: ContinuousClock
+    ) async throws -> Bool {
+        try Task.checkCancellation()
+        // Dispatch owns this duplicate until deregistration finishes. The actor can
+        // close its original descriptor without racing a queued readiness callback.
+        let watched = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+        guard watched >= 0 else { throw currentSocketError(operation: "fcntl(F_DUPFD_CLOEXEC)") }
+        let wait = ReadWait(descriptor: watched)
+        readWait = wait
+        let timer = deadline.map { deadline in
+            Task {
+                do { try await clock.sleep(until: deadline) }
+                catch { return }
+                wait.finish(.success(false))
+            }
+        }
+        defer {
+            readWait = nil
+            timer?.cancel()
+            for waiter in closeWaiters { waiter.resume() }
+            closeWaiters.removeAll()
+        }
+        let ready = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { wait.start($0) }
+        } onCancel: {
+            wait.finish(.failure(CancellationError()))
+        }
+        try Task.checkCancellation()
+        guard descriptor >= 0 else { throw CancellationError() }
+        return ready
+    }
+
+    private func receiveAvailable(maximumBytes: Int) throws -> ScanSnapDatagram? {
         var bytes = [UInt8](repeating: 0, count: maximumBytes)
         var remote = sockaddr_in()
         var remoteLength = socklen_t(MemoryLayout<sockaddr_in>.size)
@@ -85,15 +175,21 @@ public actor POSIXScanSnapUDPTransport: ScanSnapUDPTransport {
             }
         }
         guard received >= 0 else {
-            throw currentSocketError(operation: "recvfrom")
+            let code = errno
+            if code == EAGAIN || code == EWOULDBLOCK || code == EINTR { return nil }
+            throw ScanSnapSocketError.systemCall(operation: "recvfrom", code: code)
         }
         bytes.removeSubrange(received..<bytes.count)
         return ScanSnapDatagram(bytes: bytes, remoteAddress: try socketAddress(remote))
     }
 
-    public func close() {
+    public func close() async {
         closeDescriptor(descriptor)
         descriptor = -1
+        guard let wait = readWait else { return }
+        wait.finish(.failure(CancellationError()))
+        // The read cancellation handler closes Dispatch's duplicate before resuming.
+        await withCheckedContinuation { closeWaiters.append($0) }
     }
 }
 

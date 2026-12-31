@@ -39,10 +39,14 @@ do not need a fixed address or an inbound firewall rule.
   `/scans/.scannerserver-ocr-jobs.json`. It supports FIFO capability matching, opaque lease tokens,
   renewal, authenticated terminal transitions, and cancellation. Nonterminal manifests are
   cancelled at scannerserver startup because their owning in-memory queue tasks do not survive a
-  restart; this prevents abandoned pages from being leased again.
+  restart. This prevents abandoned pages from being leased again. On startup, version 1 job stores
+  migrate to version 2. The store keeps active manifests, the latest 30 compact terminal records,
+  and cumulative completion, failure, and per-worker page timing totals. A terminal result is
+  available in memory until its owning OCR task finishes consuming it.
 - `OCRWorkerJobTransferCoordinator` keeps the HTTP layer out of lease and file-publication policy.
   It combines registry authorization with leasing, source path and digest checks, renewal and
-  failure transitions, and validated result staging. If cancellation or reassignment changes a
+  failure transitions, and validated result staging. Long polls sleep until work or worker state
+  changes, a lease can expire, or the request reaches its deadline. If cancellation or reassignment changes a
   lease while a result is being validated, the coordinator removes any just-published result and
   preserves the newer durable job state.
 - `OCRQueueActor` creates typed OCR requests and gives approved, enabled, compatible workers first

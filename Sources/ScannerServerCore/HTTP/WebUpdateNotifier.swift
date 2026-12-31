@@ -22,7 +22,7 @@ public actor WebUpdateNotifier {
     }
 
     public func wait(after observedRevision: UInt64) async -> UInt64 {
-        guard observedRevision >= revision else { return revision }
+        guard !Task.isCancelled, observedRevision >= revision else { return revision }
 
         let id = UUID()
         return await withTaskCancellationHandler {

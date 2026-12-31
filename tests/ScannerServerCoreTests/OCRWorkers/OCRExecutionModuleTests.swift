@@ -1,5 +1,5 @@
 import Foundation
-import ScannerServerCore
+@testable import ScannerServerCore
 import Testing
 
 @Suite("Typed OCR execution module")
@@ -260,7 +260,7 @@ struct OCRExecutionModuleTests {
         #expect(result.location == .local)
         #expect(await local.requests == [request])
         #expect(await capacity.availableCPUs == 2)
-        #expect(await jobs.snapshots().first?.status == .cancelled)
+        #expect(await jobs.report().history.first?.status == .cancelled)
     }
 
     @Test("Cancelling remote execution never starts local fallback")
@@ -294,7 +294,7 @@ struct OCRExecutionModuleTests {
             ))
         }
         for _ in 0..<100 {
-            if !(await jobs.snapshots()).isEmpty { break }
+            if !(await jobs.report().activeJobs).isEmpty { break }
             try await Task.sleep(for: .milliseconds(10))
         }
 
@@ -307,7 +307,7 @@ struct OCRExecutionModuleTests {
         }
         #expect(error is CancellationError)
         #expect(await local.requests.isEmpty)
-        #expect(await jobs.snapshots().first?.status == .cancelled)
+        #expect(await jobs.report().history.first?.status == .cancelled)
     }
 
     @Test("Scheduler-assigned internal slots run locally while remote workers are online")
@@ -339,7 +339,7 @@ struct OCRExecutionModuleTests {
 
         #expect(result == localResult)
         #expect(await local.requests == [request])
-        #expect(await jobs.snapshots().isEmpty)
+        #expect(await jobs.report().activeJobs.isEmpty)
     }
 
     @Test("Concurrent local fallback cannot exceed the scanner host CPU pool")

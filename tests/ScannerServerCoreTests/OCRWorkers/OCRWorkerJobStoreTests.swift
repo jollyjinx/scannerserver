@@ -1,5 +1,5 @@
 import Foundation
-import ScannerServerCore
+@testable import ScannerServerCore
 import Testing
 
 @Suite("OCR worker job store")
@@ -189,7 +189,7 @@ struct OCRWorkerJobStoreTests {
         #expect(try await store.cancelJobs(
             referencing: "/scans/2026-08-15.210920.pdf"
         ) == 1)
-        #expect(try await store.snapshot(jobID: "job-1").status == .cancelled)
+        #expect(await store.report().history.first { $0.jobID == "job-1" }?.status == .cancelled)
         #expect(try await store.snapshot(jobID: "unrelated").status == .queued)
     }
 
@@ -324,6 +324,75 @@ struct OCRWorkerJobStoreTests {
         #expect(try await secondReload.snapshot(jobID: "job-1").leasedWorkerID == "worker-2")
     }
 
+    @Test("Version one history is compacted without changing cumulative statistics")
+    func migrateLegacyHistory() async throws {
+        struct LegacyJob: Encodable {
+            let manifest: OCRWorkerJobManifest
+            let status = "succeeded"
+            let attemptCount = 1
+            let completedWorkerID = "legacy-worker"
+            let startedAt: Date
+            let updatedAt: Date
+        }
+        struct LegacyStore: Encodable {
+            let formatVersion = 1
+            let jobs: [LegacyJob]
+        }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("jobs.json")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let legacy = (0..<35).map { index in
+            let start = Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * 3)
+            return LegacyJob(
+                manifest: testManifest(
+                    jobID: "old-\(index)",
+                    metadata: OCRWorkerJobMetadata(documentName: "scan.pdf", pageNumber: index + 1)
+                ),
+                startedAt: start,
+                updatedAt: start.addingTimeInterval(2)
+            )
+        }
+        try encoder.encode(LegacyStore(jobs: legacy)).write(to: file)
+
+        let migrated = OCRWorkerJobStore(fileURL: file)
+        #expect(try await migrated.cancelNonterminalJobs() == 0)
+        let reloaded = OCRWorkerJobStore(fileURL: file)
+        let report = await reloaded.report()
+        #expect(report.activeJobs.isEmpty)
+        #expect(report.history.map(\.jobID) == (5..<35).map { "old-\($0)" })
+        #expect(report.statistics.completed == 35)
+        #expect(report.statistics.pageTimings["legacy-worker"]?.count == 35)
+        #expect(report.statistics.pageTimings["legacy-worker"]?.totalDuration == 70)
+        let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(saved["formatVersion"] as? Int == 2)
+        #expect((saved["jobs"] as? [Any])?.isEmpty == true)
+    }
+
+    @Test("A result stays available to its execution task after it leaves recent history")
+    func resultOutlivesHistory() async throws {
+        let store = OCRWorkerJobStore()
+        _ = try await store.enqueue(testManifest(jobID: "owned"), retainResult: true)
+        let lease = try #require(try await store.leaseNext(workerID: "worker", ocrLanguages: ["eng"]))
+        let result = OCRWorkerJobResult(outputByteCount: 123, outputSHA256: String(repeating: "a", count: 64))
+        _ = try await store.succeed(jobID: "owned", workerID: "worker", leaseToken: lease.leaseToken, result: result)
+
+        for index in 0..<30 {
+            _ = try await store.enqueue(testManifest(jobID: "job-\(index)"))
+            _ = try await store.cancel(jobID: "job-\(index)")
+        }
+
+        #expect(await store.report().history.allSatisfy { $0.jobID != "owned" })
+        #expect(try await store.snapshot(jobID: "owned").result == result)
+        await store.releaseResult(jobID: "owned")
+        await #expect(throws: OCRWorkerJobStoreError.unknownJob("owned")) {
+            _ = try await store.snapshot(jobID: "owned")
+        }
+    }
+
     @Test("Startup recovery cancels persisted jobs that have no in-memory owner")
     func startupRecovery() async throws {
         let root = FileManager.default.temporaryDirectory
@@ -343,8 +412,8 @@ struct OCRWorkerJobStoreTests {
         #expect(try await reloaded.cancelNonterminalJobs() == 2)
 
         let persisted = OCRWorkerJobStore(fileURL: fileURL)
-        #expect(try await persisted.snapshot(jobID: "leased").status == .cancelled)
-        #expect(try await persisted.snapshot(jobID: "queued").status == .cancelled)
+        #expect(await persisted.report().history.first { $0.jobID == "leased" }?.status == .cancelled)
+        #expect(await persisted.report().history.first { $0.jobID == "queued" }?.status == .cancelled)
         #expect(try await persisted.leaseNext(
             workerID: "other-worker",
             ocrLanguages: ["eng"]

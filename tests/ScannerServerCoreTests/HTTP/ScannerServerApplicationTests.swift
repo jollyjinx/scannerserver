@@ -1,7 +1,7 @@
 import Foundation
 import Hummingbird
 import HummingbirdTesting
-import ScannerServerCore
+@testable import ScannerServerCore
 import Testing
 import ZIPFoundation
 
@@ -498,7 +498,7 @@ struct ScannerServerApplicationTests {
         }
 
         #expect(try Data(contentsOf: outputURL) == result)
-        #expect(try await fixture.ocrWorkerJobs.snapshot(jobID: "transfer-job").status == .succeeded)
+        #expect(await fixture.ocrWorkerJobs.report().history.first { $0.jobID == "transfer-job" }?.status == .succeeded)
     }
 
     @Test("First-run discovery polling preserves manual form input")
@@ -1102,7 +1102,7 @@ struct ScannerServerApplicationTests {
         }
         #expect(!FileManager.default.fileExists(atPath: fixture.outputDirectory.appendingPathComponent(fileName).path))
         #expect(!FileManager.default.fileExists(atPath: fixture.outputDirectory.appendingPathComponent(".previews/\(fileName).jpg").path))
-        #expect(await fixture.ocrWorkerJobs.snapshots().first?.status == .cancelled)
+        #expect(await fixture.ocrWorkerJobs.report().history.first?.status == .cancelled)
     }
 
     @Test("Documents and live updates mark only searchable PDFs for OCR selection")

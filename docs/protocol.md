@@ -210,6 +210,10 @@ discard that registration. The app establishes it by:
 4. Listening for button notices on UDP `55265`.
 5. Retaining the session with a VENS heartbeat to UDP `52217` every 500 ms while armed.
 
+UDP receives suspend on socket readiness and can be cancelled during shutdown. Discovery and
+registration keep their receive deadlines. The button listener keeps its maintenance deadline for
+session checks, and the startup advertisement listener waits until a datagram arrives or it stops.
+
 The scanner sends a 48-byte VENS command `0x21` startup advertisement to UDP `53220`. The app
 validates the advertised scanner IP, folds repeated packets into one boot burst, marks the scanner
 online, and immediately establishes a fresh button session. A 10-second TCP health check tracks

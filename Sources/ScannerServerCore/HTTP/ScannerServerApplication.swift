@@ -1492,7 +1492,7 @@ private func indexResponse(
     let internalWorkerPaused = await dependencies.internalOCRWorker.isPaused
     let internalWorkerSettings = await dependencies.internalOCRWorker.settings
     let workers = await dependencies.ocrWorkerRegistry.snapshots()
-    let workerJobs = await dependencies.ocrWorkerJobs.snapshots()
+    let workerJobs = await dependencies.ocrWorkerJobs.report()
     let setup = await dependencies.scannerSetup.state()
     let scannerIsReachable = await dependencies.scannerReachability.isReachable
     let localTime = ScannerServerLocalTime(environment: dependencies.environment)
@@ -1544,7 +1544,7 @@ private func renderIndexContent(
     internalWorkerPaused: Bool,
     internalWorkerSettings: InternalOCRWorkerSettings,
     workers: [OCRWorkerSnapshot],
-    workerJobs: [OCRWorkerJobSnapshot],
+    workerJobs: OCRWorkerJobReport,
     groups: [ScanDayGroup],
     localTime: ScannerServerLocalTime
 ) -> String {
@@ -1613,7 +1613,7 @@ private func renderIndexContent(
 
 private func renderWorkers(
     _ workers: [OCRWorkerSnapshot],
-    jobs: [OCRWorkerJobSnapshot],
+    jobs: OCRWorkerJobReport,
     ocr: OCRQueueState,
     internalWorkerPaused: Bool,
     internalWorkerSettings: InternalOCRWorkerSettings,
@@ -1623,14 +1623,14 @@ private func renderWorkers(
     html += "<p class=\"eyebrow\">Distributed processing</p><h2>OCR workers</h2>"
     html += "<p class=\"muted\">Register, approve, and monitor remote OCR capacity. Approved enabled workers get first refusal on compatible queued PDFs before local OCR.</p>"
     html += "</div></div>"
-    let activeJobs = jobs.filter { $0.status == .queued || $0.status == .leased }
+    let activeJobs = jobs.activeJobs
     let localDone = ocr.recentJobs.filter {
         $0.status == "done" && $0.executionLocation == .local
     }
     html += "<dl class=\"worker-facts\"><div><dt>Waiting</dt><dd>\(ocr.waitingJobs.count + activeJobs.filter { $0.status == .queued }.count)</dd></div>"
     html += "<div><dt>Remote running</dt><dd>\(activeJobs.filter { $0.status == .leased }.count)</dd></div>"
-    html += "<div><dt>Completed</dt><dd>\(jobs.filter { $0.status == .succeeded }.count + localDone.count)</dd></div>"
-    html += "<div><dt>Failed</dt><dd>\(jobs.filter { $0.status == .failed }.count)</dd></div></dl>"
+    html += "<div><dt>Completed</dt><dd>\(jobs.statistics.completed + localDone.count)</dd></div>"
+    html += "<div><dt>Failed</dt><dd>\(jobs.statistics.failed)</dd></div></dl>"
 
     html += "<div class=\"worker-list\">"
     html += renderInternalWorker(
@@ -1641,12 +1641,7 @@ private func renderWorkers(
     )
     for worker in workers {
         let workerJobs = activeJobs.filter { $0.workerID == worker.workerID }
-        let pageTimings = jobs.filter {
-            $0.status == .succeeded
-                && $0.completedWorkerID == worker.workerID
-                && $0.manifest.metadata?.pageNumber != nil
-                && $0.leasedAt != nil
-        }
+        let pageTiming = jobs.statistics.pageTimings[worker.workerID]
         let busyClass = workerJobs.isEmpty ? "" : " worker-card-busy"
         html += "<article class=\"worker-card\(busyClass)\"><div class=\"worker-card-head\"><div>"
         html += "<h3>\(htmlEscape(worker.displayName))</h3>"
@@ -1655,15 +1650,15 @@ private func renderWorkers(
         html += "<dl class=\"worker-facts\"><div><dt>Capacity</dt><dd>\(worker.cpuCount) CPUs · \(worker.maxConcurrentJobs) concurrent page"
         if worker.maxConcurrentJobs != 1 { html += "s" }
         html += " max</dd></div><div><dt>Running</dt><dd>\(worker.runningJobs)</dd></div>"
-        html += "<div><dt>Speed</dt><dd>\(workerSpeed(pageTimings))</dd></div>"
+        html += "<div><dt>Speed</dt><dd>\(workerSpeed(pageTiming))</dd></div>"
         html += "<div><dt>Languages</dt><dd>\(htmlEscape(worker.ocrLanguages.joined(separator: ", ")))</dd></div>"
         html += "<div><dt>Version</dt><dd>\(htmlEscape(worker.workerVersion))</dd></div></dl>"
         html += "<p class=\"muted\">Last seen \(htmlEscape(localTime.statusTimestamp(for: worker.lastSeen)))</p>"
         if !workerJobs.isEmpty {
             html += "<div class=\"worker-active-jobs\"><strong>Processing now</strong>"
             for job in workerJobs {
-                html += "<p>\(htmlEscape(workerJobTitle(job)))"
-                let details = workerJobDetails(job)
+                html += "<p>\(htmlEscape(job.displayTitle))"
+                let details = job.displayOperations
                 if !details.isEmpty { html += "<br><span class=\"muted\">\(htmlEscape(details))</span>" }
                 html += "</p>"
             }
@@ -1698,7 +1693,7 @@ private func renderWorkers(
         internalWorkerPaused: internalWorkerPaused,
         localTime: localTime
     )
-    html += renderWorkerHistory(ocr: ocr, jobs: jobs, workers: workers, localTime: localTime)
+    html += renderWorkerHistory(ocr: ocr, jobs: jobs.history, workers: workers, localTime: localTime)
     return html + "</section>"
 }
 
@@ -1807,25 +1802,45 @@ private func renderWorkerQueue(
     for job in jobs.sorted(by: { $0.manifest.createdAt < $1.manifest.createdAt }) {
         let workerName = job.workerID.flatMap { id in workers.first { $0.workerID == id }?.displayName }
         let assignment = workerName ?? (job.status == .queued ? "Waiting for worker" : "Remote worker")
-        html += workerJobRow(job, assignment: assignment, localTime: localTime)
+        html += workerJobRow(
+            title: job.displayTitle,
+            operations: job.displayOperations,
+            failure: job.failure,
+            status: job.status,
+            duration: job.leasedAt.map { max(0, job.updatedAt.timeIntervalSince($0)) },
+            updatedAt: job.updatedAt,
+            assignment: assignment,
+            attemptCount: job.attemptCount,
+            localTime: localTime
+        )
     }
     return html + "</ul></div>"
 }
 
 private func renderWorkerHistory(
     ocr: OCRQueueState,
-    jobs: [OCRWorkerJobSnapshot],
+    jobs: [OCRWorkerJobHistoryEntry],
     workers: [OCRWorkerSnapshot],
     localTime: ScannerServerLocalTime
 ) -> String {
-    let terminal = jobs.filter { $0.status != .queued && $0.status != .leased }.suffix(30).reversed()
+    let terminal = jobs.reversed()
     let local = ocr.recentJobs.filter { $0.executionLocation == .local }.prefix(20)
     guard !terminal.isEmpty || !local.isEmpty else { return "" }
     var html = "<div class=\"worker-job-section\"><h3>Recent completed jobs</h3><ul class=\"worker-job-list\">"
     for job in terminal {
         let workerName = job.workerID.flatMap { id in workers.first { $0.workerID == id }?.displayName }
             ?? "Remote worker"
-        html += workerJobRow(job, assignment: workerName, localTime: localTime)
+        html += workerJobRow(
+            title: job.title,
+            operations: job.operations,
+            failure: job.failure,
+            status: job.status,
+            duration: job.duration,
+            updatedAt: job.updatedAt,
+            assignment: workerName,
+            attemptCount: job.attemptCount,
+            localTime: localTime
+        )
     }
     for timing in local {
         let title = timing.metadata.map { metadata in
@@ -1858,35 +1873,32 @@ private func queueJobRow(
 }
 
 private func workerJobRow(
-    _ job: OCRWorkerJobSnapshot,
+    title: String,
+    operations: String,
+    failure: String?,
+    status: OCRWorkerJobStatus,
+    duration: TimeInterval?,
+    updatedAt: Date,
     assignment: String,
+    attemptCount: Int,
     localTime: ScannerServerLocalTime
 ) -> String {
-    var operations = workerJobDetails(job)
-    if let failure = job.failure, !failure.isEmpty {
-        if !operations.isEmpty { operations += " · " }
-        operations += failure
+    var details = operations
+    if let failure, !failure.isEmpty {
+        if !details.isEmpty { details += " · " }
+        details += failure
     }
-    var status = job.status.rawValue.capitalized
-    if let leasedAt = job.leasedAt {
-        let duration = max(0, job.updatedAt.timeIntervalSince(leasedAt))
-        status += " · \(formatDuration(duration))"
-    } else {
-        status += " · \(localTime.statusTimestamp(for: job.updatedAt))"
-    }
-    return "<li class=\"worker-job-row\"><strong>\(htmlEscape(workerJobTitle(job)))</strong>"
-        + "<span class=\"worker-job-operations\">\(htmlEscape(operations))</span>"
-        + "<span class=\"worker-job-meta\">\(htmlEscape(assignment)) · attempt \(job.attemptCount)</span>"
-        + "<span class=\"worker-job-state\">\(htmlEscape(status))</span></li>"
+    let time = duration.map(formatDuration) ?? localTime.statusTimestamp(for: updatedAt)
+    let statusText = "\(status.rawValue.capitalized) · \(time)"
+    return "<li class=\"worker-job-row\"><strong>\(htmlEscape(title))</strong>"
+        + "<span class=\"worker-job-operations\">\(htmlEscape(details))</span>"
+        + "<span class=\"worker-job-meta\">\(htmlEscape(assignment)) · attempt \(attemptCount)</span>"
+        + "<span class=\"worker-job-state\">\(htmlEscape(statusText))</span></li>"
 }
 
-private func workerSpeed(_ jobs: [OCRWorkerJobSnapshot]) -> String {
-    let durations = jobs.compactMap { job -> TimeInterval? in
-        guard let started = job.leasedAt else { return nil }
-        return max(0, job.updatedAt.timeIntervalSince(started))
-    }
-    guard !durations.isEmpty else { return "No page timings yet" }
-    return pageSpeed(totalDuration: durations.reduce(0, +), pageCount: durations.count)
+private func workerSpeed(_ timing: OCRWorkerJobStatistics.PageTiming?) -> String {
+    guard let timing, timing.count > 0 else { return "No page timings yet" }
+    return pageSpeed(totalDuration: timing.totalDuration, pageCount: timing.count)
 }
 
 private func localSpeed(_ jobs: [OCRJobTiming]) -> String {
@@ -1914,28 +1926,6 @@ private func workerJobKey(_ job: OCRWorkerJobSnapshot) -> String? {
 
 private func queueJobKey(_ job: OCRQueueJobSnapshot) -> String {
     "\(job.documentName)#\(job.pageNumber ?? 0)"
-}
-
-private func workerJobTitle(_ job: OCRWorkerJobSnapshot) -> String {
-    let documentName = job.manifest.metadata?.documentName
-        ?? URL(fileURLWithPath: job.manifest.sourcePath).lastPathComponent
-    if let pageNumber = job.manifest.metadata?.pageNumber {
-        return "\(documentName) · page \(pageNumber)"
-    }
-    return documentName
-}
-
-private func workerJobDetails(_ job: OCRWorkerJobSnapshot) -> String {
-    let operations = job.manifest.metadata?.operations ?? {
-        var values: [String] = []
-        if job.manifest.removeBlankPages { values.append("remove blank pages") }
-        if job.manifest.cropPages { values.append("trim/crop") }
-        if job.manifest.ocrEnabled {
-            values.append("OCR (\(job.manifest.ocrLanguages.joined(separator: "+")))")
-        }
-        return values
-    }()
-    return operations.joined(separator: " · ")
 }
 
 private func workerStatusPill(_ availability: OCRWorkerAvailability) -> String {

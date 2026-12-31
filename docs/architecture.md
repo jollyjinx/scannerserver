@@ -150,7 +150,9 @@ persisted stores, reachability, and physical-button session state.
   user-facing document metadata as well as direct paths. Authenticated HTTP routes lease jobs and
   transfer digest-verified PDFs. Optional manifest metadata identifies the user-facing document,
   streaming batch, page number, and requested operations without breaking persisted jobs from the
-  original protocol shape.
+  original protocol shape. Only queued and leased manifests participate in dispatch. A bounded
+  terminal history and cumulative counters support the Workers page. The execution task keeps
+  access to its full result until it finishes consuming it.
 - `OCRWorkerJobTransferCoordinator` is the deep boundary between those HTTP routes and the worker
   registry/job store actors. It combines worker authentication with capability- and capacity-aware
   long-poll leasing, confines source and result paths to the scan directory, verifies source bytes,
@@ -185,8 +187,8 @@ persisted stores, reachability, and physical-button session state.
   dispatchable so newly available remote capacity can take over. Older OCR-only workers cannot lease
   crop or blank-filter jobs unless they advertise the matching capability. Paused workers are
   excluded from dispatch, and pausing immediately requeues their active
-  leases so another worker can claim them; stale renewals and results are rejected. Completed jobs
-  retain their worker and lease-start time for per-page throughput statistics. The worker either
+  leases so another worker can claim them; stale renewals and results are rejected. The store adds
+  completed page durations and counts to per-worker throughput totals. The worker either
   runs OCRmyPDF followed by the native crop implementation when the worker itself is the production
   container, or runs that combined operation in the existing image through Apple Container from the
   native macOS executable. Both modes isolate each job in its own workspace and use the worker

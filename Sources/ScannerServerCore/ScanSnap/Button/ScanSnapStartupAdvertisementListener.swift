@@ -4,7 +4,6 @@ public actor ScanSnapStartupAdvertisementListener {
     public typealias Handler = @Sendable (ScanSnapStartupAdvertisement) async -> Void
 
     private let port: UInt16
-    private let pollMilliseconds: UInt64
     private let udpTransportFactory: any ScanSnapUDPTransportFactory
     private let sleeper: any ScanSnapSleeper
 
@@ -14,12 +13,10 @@ public actor ScanSnapStartupAdvertisementListener {
 
     public init(
         port: UInt16 = ScanSnapPacketBuilder.startupAdvertisementPort,
-        pollMilliseconds: UInt64 = 1_000,
         udpTransportFactory: any ScanSnapUDPTransportFactory = POSIXScanSnapUDPTransportFactory(),
         sleeper: any ScanSnapSleeper = TaskScanSnapSleeper()
     ) {
         self.port = port
-        self.pollMilliseconds = max(pollMilliseconds, 1)
         self.udpTransportFactory = udpTransportFactory
         self.sleeper = sleeper
     }
@@ -102,7 +99,7 @@ public actor ScanSnapStartupAdvertisementListener {
             do {
                 let datagram = try await currentTransport.receive(
                     maximumBytes: 256,
-                    timeoutMilliseconds: pollMilliseconds
+                    timeoutMilliseconds: .max
                 )
                 consecutiveFailures = 0
                 guard let datagram,

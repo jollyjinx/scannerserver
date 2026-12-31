@@ -151,7 +151,6 @@ public enum ScanSnapButtonRuntimeFactory {
         )
         let startupAdvertisementListener = ScanSnapStartupAdvertisementListener(
             port: buttonConfiguration.startupAdvertisementPort,
-            pollMilliseconds: buttonConfiguration.listenerPollMilliseconds,
             udpTransportFactory: udpTransportFactory,
             sleeper: sleeper
         )

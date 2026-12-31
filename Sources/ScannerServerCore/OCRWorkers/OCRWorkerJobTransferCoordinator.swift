@@ -33,7 +33,6 @@ public enum OCRWorkerTransferError: Error, LocalizedError, Sendable {
 /// proceed concurrently while every durable transition remains serialized by the job store.
 public struct OCRWorkerJobTransferCoordinator: Sendable {
     public typealias NowProvider = @Sendable () -> Date
-    public typealias Sleeper = @Sendable (Duration) async throws -> Void
 
     public let maximumResultBytes: Int
 
@@ -43,7 +42,6 @@ public struct OCRWorkerJobTransferCoordinator: Sendable {
     private let resultValidator: any OCRWorkerResultValidating
     private let webUpdates: WebUpdateNotifier
     private let now: NowProvider
-    private let sleep: Sleeper
 
     public init(
         registry: OCRWorkerRegistry,
@@ -52,8 +50,7 @@ public struct OCRWorkerJobTransferCoordinator: Sendable {
         resultValidator: any OCRWorkerResultValidating,
         webUpdates: WebUpdateNotifier,
         maximumResultBytes: Int = 1_073_741_824,
-        now: @escaping NowProvider = { Date() },
-        sleep: @escaping Sleeper = { duration in try await Task.sleep(for: duration) }
+        now: @escaping NowProvider = { Date() }
     ) {
         self.registry = registry
         self.jobs = jobs
@@ -62,7 +59,6 @@ public struct OCRWorkerJobTransferCoordinator: Sendable {
         self.webUpdates = webUpdates
         self.maximumResultBytes = max(1, maximumResultBytes)
         self.now = now
-        self.sleep = sleep
     }
 
     public static func maximumResultBytes(
@@ -80,25 +76,40 @@ public struct OCRWorkerJobTransferCoordinator: Sendable {
         workerID: String,
         request poll: OCRWorkerJobPollRequest
     ) async throws -> OCRWorkerJobLease? {
-        let deadline = now().addingTimeInterval(TimeInterval(min(max(poll.waitSeconds, 0), 30)))
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(min(max(poll.waitSeconds, 0), 30))
         while true {
             try Task.checkCancellation()
+            let jobRevision = await jobs.dispatchUpdates.currentRevision
+            let workerRevision = await registry.webUpdates.currentRevision
             let worker = try await registry.authorizeJobRequest(
                 workerID: workerID,
                 authenticationToken: poll.authenticationToken,
+                now: now(),
                 requireCapacity: false
             )
             if let lease = try await jobs.leaseNext(
                 workerID: workerID,
                 ocrLanguages: worker.ocrLanguages,
                 capabilities: worker.capabilities,
-                maximumActiveLeases: worker.maxConcurrentJobs
+                maximumActiveLeases: worker.maxConcurrentJobs,
+                now: now()
             ) {
                 await webUpdates.notify()
                 return lease
             }
-            guard now() < deadline else { return nil }
-            try await sleep(.milliseconds(500))
+            guard clock.now < deadline else { return nil }
+
+            let offlineAt = worker.lastSeen.addingTimeInterval(registry.offlineAfterSeconds)
+            let nextExpiry = min(await jobs.nextLeaseExpiry ?? offlineAt, offlineAt)
+            let until = min(deadline, clock.now + .seconds(max(0.001, nextExpiry.timeIntervalSince(now()))))
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { _ = await jobs.dispatchUpdates.wait(after: jobRevision) }
+                group.addTask { _ = await registry.webUpdates.wait(after: workerRevision) }
+                group.addTask { try? await clock.sleep(until: until) }
+                _ = await group.next()
+                group.cancelAll()
+            }
         }
     }
 
